@@ -26,6 +26,9 @@ class _CrearCanastonScreenState extends State<CrearCanastonScreen> {
   late final TextEditingController _nombreCtrl;
   late final TextEditingController _importeCtrl;
 
+  // Botones rápidos de montos sugeridos en Bolivianos (mismo diseño que Multas y Apoyo Económico)
+  static const List<double> _montosSugeridos = [20, 30, 50, 100];
+
   int _anioGestion = DateTime.now().year;
 
   String _frecuencia = 'semanal'; // 'semanal' | 'mensual'
@@ -339,7 +342,7 @@ class _CrearCanastonScreenState extends State<CrearCanastonScreen> {
             child: Form(
               key: _formKey,
               child: ListView(
-                physics: const BouncingScrollPhysics(),
+                physics: const ClampingScrollPhysics(),
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
                 children: [
                   // TÍTULO Y DESCRIPCIÓN DE LA CATEGORÍA
@@ -383,57 +386,112 @@ class _CrearCanastonScreenState extends State<CrearCanastonScreen> {
 
                   const SizedBox(height: 14),
 
-                  // TARJETA 2: IMPORTE POR CONDUCTOR
+                  // TARJETA 2: IMPORTE POR CONDUCTOR (con botones rápidos igual a Multas y Apoyo Económico)
                   _buildCardContainer(
-                    icono: Icons.person_rounded,
+                    icono: Icons.payments_rounded,
                     titulo: 'Importe por Conductor',
                     subtitulo:
                         'Monto en Bolivianos (Bs.) por cada cuota periódica',
-                    child: _buildInputContainer(
-                      child: Row(
-                        children: [
-                          const Text(
-                            'Bs.   ',
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w800,
-                              color: _kVerdeOscuro,
-                            ),
-                          ),
-                          Expanded(
-                            child: TextFormField(
-                              controller: _importeCtrl,
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                    decimal: true,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // Botones rápidos para seleccionar el monto con un solo toque
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          physics: const ClampingScrollPhysics(),
+                          child: Row(
+                            children: _montosSugeridos.map((m) {
+                              final sel = (importe == m);
+                              return Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: InkWell(
+                                  onTap: () => setState(
+                                    // Se guarda como número entero sin decimales (.00)
+                                    () => _importeCtrl.text =
+                                        m.toInt().toString(),
                                   ),
-                              onChanged: (_) => setState(() {}),
-                              decoration: const InputDecoration(
-                                hintText: 'Ej. 10',
-                                hintStyle: TextStyle(
-                                  color: Color(0xFF94A3B8),
-                                  fontSize: 14,
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 7,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: sel
+                                          ? _kMintBg
+                                          : const Color(0xFFF1F5F9),
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: sel
+                                            ? _kVerdeOscuro
+                                            : const Color(0xFFE2E8F0),
+                                        width: sel ? 1.5 : 1.0,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      'Bs. ${m.toInt()}',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: sel
+                                            ? FontWeight.bold
+                                            : FontWeight.w600,
+                                        color: sel
+                                            ? _kVerdeOscuro
+                                            : const Color(0xFF475569),
+                                      ),
+                                    ),
+                                  ),
                                 ),
-                                border: InputBorder.none,
-                                isDense: true,
-                                contentPadding: EdgeInsets.symmetric(
-                                  vertical: 10,
+                              );
+                            }).toList(),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        // Campo para ingresar también cualquier monto personalizado
+                        _buildInputContainer(
+                          child: Row(
+                            children: [
+                              const Text(
+                                'Bs.   ',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                  color: _kVerdeOscuro,
                                 ),
                               ),
-                              validator: (value) {
-                                if (value == null || value.trim().isEmpty) {
-                                  return 'Ingresa el monto';
-                                }
-                                final n = double.tryParse(value);
-                                if (n == null || n < 1) {
-                                  return 'El mínimo es Bs. 1.00';
-                                }
-                                return null;
-                              },
-                            ),
+                              Expanded(
+                                child: TextFormField(
+                                  controller: _importeCtrl,
+                                  keyboardType: TextInputType.number,
+                                  onChanged: (_) => setState(() {}),
+                                  decoration: const InputDecoration(
+                                    hintText: '50', // Monto entero sin decimales
+                                    hintStyle: TextStyle(
+                                      color: Color(0xFF94A3B8),
+                                      fontSize: 14,
+                                    ),
+                                    border: InputBorder.none,
+                                    isDense: true,
+                                    contentPadding: EdgeInsets.symmetric(
+                                      vertical: 10,
+                                    ),
+                                  ),
+                                  validator: (value) {
+                                    if (value == null || value.trim().isEmpty) {
+                                      return 'Ingresa el monto';
+                                    }
+                                    final n = double.tryParse(value);
+                                    if (n == null || n < 1) {
+                                      return 'El mínimo es Bs. 1.00';
+                                    }
+                                    return null;
+                                  },
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
 

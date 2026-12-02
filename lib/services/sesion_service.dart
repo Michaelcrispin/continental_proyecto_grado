@@ -1,14 +1,17 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/usuario_model.dart';
 import '../screens/login_screen.dart';
 import 'database_helper.dart';
+import 'notificaciones_cuotas_service.dart';
+import 'ubicacion_vivo_service.dart';
 
 /// Servicio Singleton para la gestión y persistencia de la sesión de usuario.
 ///
 /// Guarda en memoria y en SharedPreferences los datos esenciales del usuario autenticado:
 /// - [idUsuario]
-/// - [rol] ('superadmin', 'admin', 'supervisor', 'conductor')
+/// - [rol] ('superadmin', 'inspector', 'admin', 'supervisor', 'tesorero', 'conductor')
 /// - [nombre]
 /// - [idConductor] (si el rol es conductor, obtenido de la tabla 'conductor')
 class SesionService {
@@ -42,10 +45,18 @@ class SesionService {
 
   bool get estaAutenticado => _idUsuario != null;
   bool get esSuperadmin => _rol == 'superadmin';
+  // El rol 'inspector' cuenta con los mismos permisos totales que 'superadmin'
+  bool get esInspector => _rol == 'inspector';
+  bool get esAccesoTotal => esSuperadmin || esInspector;
   bool get esAdmin => _rol == 'admin';
   bool get esSupervisor => _rol == 'supervisor';
   bool get esConductor => _rol == 'conductor';
   bool get esTesorero => _rol == 'tesorero';
+
+  /// Verdadero para roles que en módulos operativos (Asistencia, Vueltas y Sanciones)
+  /// deben ver únicamente la vista de conductor sin poder modificar registros de otros.
+  /// El Secretario de Hacienda (tesorero) solo gestiona y modifica el módulo de Cuotas.
+  bool get usaVistaConductorOperativa => esConductor || esTesorero;
 
   /// Guarda la sesión del usuario al iniciar sesión exitosamente.
   Future<void> iniciarSesion(Map<String, dynamic> usuarioMap) async {
@@ -81,6 +92,11 @@ class SesionService {
     await prefs.setString(_kGmail, _gmail ?? '');
     await prefs.setString(_kIdConductor, _idConductor ?? '');
     await prefs.setString(_kCi, _ci ?? '');
+
+    // Activar transmisión GPS en vivo hacia Supabase si la cuenta tiene ficha de conductor
+    unawaited(UbicacionVivoService.instance.iniciarTransmisionSiEsConductor());
+    // Iniciar monitoreo de las 6 notificaciones de Cuotas/Pasanaku/Reuniones en barra Android
+    NotificacionesCuotasService.instance.iniciar();
   }
 
   /// Carga la sesión persistida desde SharedPreferences al abrir la app.
@@ -95,8 +111,35 @@ class SesionService {
     final id = prefs.getString(_kIdUsuario);
     if (id == null || id.isEmpty) return false;
 
-    // Verificar en SQLite si la cuenta aún existe y está activa
-    final usuario = await DatabaseHelper.instance.obtener('usuario', id);
+    // Verificar en SQLite si la cuenta aún existe y está activa.
+    // Si el UUID fue reconciliado con Supabase, buscar por gmail o CI guardado.
+    Map<String, dynamic>? usuario =
+        await DatabaseHelper.instance.obtener('usuario', id);
+    if (usuario == null) {
+      final db = await DatabaseHelper.instance.database;
+      final gmailGuardado = (prefs.getString(_kGmail) ?? _gmail ?? '').trim().toLowerCase();
+      final ciGuardado = (prefs.getString(_kCi) ?? _ci ?? '').trim();
+
+      if (gmailGuardado.isNotEmpty) {
+        final porGmail = await db.query(
+          'usuario',
+          where: 'LOWER(gmail) = ?',
+          whereArgs: [gmailGuardado],
+          limit: 1,
+        );
+        if (porGmail.isNotEmpty) usuario = porGmail.first;
+      }
+      if (usuario == null && ciGuardado.isNotEmpty) {
+        final porCi = await db.rawQuery('''
+          SELECT u.* FROM usuario u
+          JOIN conductor c ON c.id_usuario = u.id_usuario
+          WHERE c.ci = ? OR c.ci_normalizado = ?
+          LIMIT 1
+        ''', [ciGuardado, ciGuardado]);
+        if (porCi.isNotEmpty) usuario = porCi.first;
+      }
+    }
+
     if (usuario == null || usuario['estado'] != 'activo') {
       await cerrarSesion();
       return false;
@@ -119,6 +162,14 @@ class SesionService {
       }
     }
 
+    // Actualizar SharedPreferences por si los UUIDs fueron reconciliados con Supabase
+    await prefs.setString(_kIdUsuario, _idUsuario ?? '');
+    await prefs.setString(_kRol, _rol ?? '');
+    await prefs.setString(_kNombre, _nombre ?? '');
+    await prefs.setString(_kGmail, _gmail ?? '');
+    await prefs.setString(_kIdConductor, _idConductor ?? '');
+    await prefs.setString(_kCi, _ci ?? '');
+
     // Sincronizar modelo global
     Usuario.currentUser = Usuario.fromMap({
       ...usuario,
@@ -126,11 +177,53 @@ class SesionService {
       'id_conductor': _idConductor,
     });
 
+    // Reanudar transmisión GPS en vivo si la sesión restaurada pertenece a un conductor
+    unawaited(UbicacionVivoService.instance.iniciarTransmisionSiEsConductor());
+    // Reanudar monitoreo de notificaciones de Cuotas/Pasanaku/Reuniones
+    NotificacionesCuotasService.instance.iniciar();
+
     return true;
   }
 
-  /// Cierra la sesión activa, borra la persistencia y opcionalmente redirige al login.
+  /// Actualiza en caliente los UUIDs de la sesión activa cuando `SupabaseSyncService`
+  /// reconcilia el ID local con el ID canónico de Supabase, sin cerrar ni perder el rol.
+  Future<void> actualizarIdsReconciliados({
+    String? oldIdUsuario,
+    String? newIdUsuario,
+    String? oldIdConductor,
+    String? newIdConductor,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    bool cambio = false;
+
+    if (oldIdUsuario != null &&
+        newIdUsuario != null &&
+        (_idUsuario == oldIdUsuario ||
+            prefs.getString(_kIdUsuario) == oldIdUsuario)) {
+      _idUsuario = newIdUsuario;
+      await prefs.setString(_kIdUsuario, newIdUsuario);
+      cambio = true;
+    }
+
+    if (oldIdConductor != null &&
+        newIdConductor != null &&
+        (_idConductor == oldIdConductor ||
+            prefs.getString(_kIdConductor) == oldIdConductor)) {
+      _idConductor = newIdConductor;
+      await prefs.setString(_kIdConductor, newIdConductor);
+      cambio = true;
+    }
+
+    if (cambio) {
+      await cargarSesion();
+    }
+  }
+
+  /// Cierra la sesión activa, borra únicamente las claves de sesión y opcionalmente redirige al login.
+  /// Conserva el historial de notificaciones anunciadas/leídas por usuario para no repetir avisos pasados.
   Future<void> cerrarSesion([BuildContext? context]) async {
+    UbicacionVivoService.instance.detenerTransmision();
+    NotificacionesCuotasService.instance.limpiarEstadoSesion();
     _idUsuario = null;
     _rol = null;
     _nombre = null;
@@ -140,7 +233,13 @@ class SesionService {
     Usuario.currentUser = null;
 
     final prefs = await SharedPreferences.getInstance();
-    await prefs.clear();
+    await prefs.remove(_kSesionActiva);
+    await prefs.remove(_kIdUsuario);
+    await prefs.remove(_kRol);
+    await prefs.remove(_kNombre);
+    await prefs.remove(_kGmail);
+    await prefs.remove(_kIdConductor);
+    await prefs.remove(_kCi);
 
     if (context != null && context.mounted) {
       Navigator.pushAndRemoveUntil(

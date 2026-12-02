@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import '../../core/normalizadores.dart';
+import '../../core/validador_password.dart';
 import '../../services/database_helper.dart';
+import 'widgets/dialogo_baja_conductor.dart';
 import 'widgets/form_header_banner.dart';
 import 'widgets/form_secciones_identidad.dart';
 import 'widgets/form_secciones_operativas.dart';
@@ -251,14 +253,7 @@ class _ConductorFormScreenState extends State<ConductorFormScreen> {
   }
 
   String? _validarPassword(String? v) {
-    final val = (v ?? '').trim();
-    if (!_esEdicion && val.isEmpty) {
-      return 'La contraseña de acceso es obligatoria';
-    }
-    if (val.isNotEmpty && val.length < 4) {
-      return 'La contraseña debe tener al menos 4 caracteres';
-    }
-    return null;
+    return ValidadorPassword.validar(v, obligatorio: !_esEdicion);
   }
 
   String? _validarLicencia(String? v) {
@@ -421,6 +416,22 @@ class _ConductorFormScreenState extends State<ConductorFormScreen> {
       return;
     }
 
+    // Impedir cambiar un conductor a estado Inactivo si tiene cuotas, sanciones o Pasanakus pendientes
+    if (_esEdicion && !_estadoActivo && _idUsuario != null) {
+      final check = await DatabaseHelper.instance
+          .verificarPendientesParaBajaConductor(_idUsuario!);
+      if (!mounted) return;
+      if (check['tiene_pendientes'] == true) {
+        setState(() => _estadoActivo = true);
+        await mostrarAlertaBloqueoBajaConductor(
+          context,
+          nombre: nombre,
+          motivos: List<String>.from(check['motivos'] as List),
+        );
+        return;
+      }
+    }
+
     setState(() => _isSaving = true);
 
     try {
@@ -536,7 +547,7 @@ class _ConductorFormScreenState extends State<ConductorFormScreen> {
             // 2. FORMULARIO SCROLLABLE CON TARJETAS MODULARES
             Expanded(
               child: SingleChildScrollView(
-                physics: const BouncingScrollPhysics(),
+                physics: const ClampingScrollPhysics(),
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
                 child: Form(
                   key: _formKey,

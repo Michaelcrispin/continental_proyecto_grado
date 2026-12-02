@@ -5,7 +5,9 @@ import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 import '../core/normalizadores.dart';
+import '../domain/reglas_asistencia.dart';
 import 'seed_data.dart';
+import 'supabase_sync_service.dart';
 
 /// Base de datos local (SQLite) del sistema Continental Trufi.
 ///
@@ -85,24 +87,23 @@ class DatabaseHelper {
             'UPDATE automovil SET marca = NULL, modelo = NULL, color = NULL, capacidad = NULL WHERE marca IS NOT NULL OR modelo IS NOT NULL OR color IS NOT NULL OR capacidad IS NOT NULL',
           );
         } catch (_) {}
-        // Sincronizar siempre las coordenadas de la calle en Parada A y Parada B
+        // Sincronizar las coordenadas oficiales de la ruta larga (14.72 km) en Parada A y Parada B
         try {
           await db.execute(
-            "UPDATE punto_de_control SET latitud = -16.57568833, longitud = -68.23764500, radio_m = 20 WHERE nombre LIKE '%Villadela%' OR es_punto_asistencia = 1 OR orden = 1",
+            "UPDATE punto_de_control SET latitud = -16.53454833, longitud = -68.19160500, radio_m = 20 WHERE nombre LIKE '%Villadela%' OR es_punto_asistencia = 1 OR orden = 1",
           );
           await db.execute(
-            "UPDATE punto_de_control SET latitud = -16.57617500, longitud = -68.23820333, radio_m = 20 WHERE (nombre LIKE '%Telef%' OR orden = 2) AND es_punto_asistencia = 0",
+            "UPDATE punto_de_control SET latitud = -16.51834167, longitud = -68.15143667, radio_m = 20 WHERE (nombre LIKE '%Telef%' OR orden = 2) AND es_punto_asistencia = 0",
           );
         } catch (_) {}
-        // Eliminar cualquier dato simulado o de demostración para operar 100% real
+        // Nota: NO eliminamos asistencias ni sanciones con es_simulada=1 al abrir la BD,
+        // porque el administrador/defensa usa el diálogo de registro simulado para cargar
+        // asistencias de prueba (que además se sincronizan con Supabase entre dispositivos).
         try {
+          // Limpiar únicamente posibles residuos antiguos de 'demo_castigo'
           await db.delete(
             'sancion',
-            where: "es_simulada = 1 OR origen = 'demo_castigo' OR origen = 'simulado'",
-          );
-          await db.delete(
-            'asistencia',
-            where: "es_simulada = 1 OR metodo = 'simulado'",
+            where: "origen = 'demo_castigo'",
           );
           // Limpiar por única vez asistencias previas marcadas antes de ajustar el rectángulo estricto del Punto A
           final yaLimpioRect = await db.query(
@@ -179,7 +180,7 @@ class DatabaseHelper {
         } catch (_) {}
         // Sembrar o actualizar conductores institucionales semilla (incluyendo supervisor)
         try {
-          await _seedConductores(db, _now());
+          await _seedConductores(db, kSupabaseSeedTimestamp);
         } catch (_) {}
         // Garantizar existencia del usuario institucional Secretario de Hacienda (Tesorero)
         try {
@@ -189,9 +190,9 @@ class DatabaseHelper {
             limit: 1,
           );
           if (usuHacienda.isEmpty) {
-            final now = _now();
+            const now = kSupabaseSeedTimestamp;
             await db.insert('usuario', {
-              'id_usuario': _uuid.v4(),
+              'id_usuario': _seedUuid('usuario:hacienda@continental.com'),
               'rol': 'tesorero',
               'nombre': 'Secretario de Hacienda',
               'estado': 'activo',
@@ -202,26 +203,153 @@ class DatabaseHelper {
               'updated_at': now,
               'sincronizado': 0,
             });
-          } else {
-            await db.update(
-              'usuario',
+          }
+        } catch (_) {}
+        // Limpieza por única vez de los datos antiguos de cuotas en dispositivos que aún no se limpiaron
+        try {
+          final yaLimpioCuotas = await db.query(
+            'configuracion',
+            where: "clave = 'limpieza_total_cuotas_test_v1'",
+            limit: 1,
+          );
+          if (yaLimpioCuotas.isEmpty) {
+            final nowLimp = _now();
+            await db.delete('pago');
+            await db.delete('cuota');
+            await db.delete('ronda_pasanaco');
+            await db.delete('participante_pasanaco');
+            await db.delete('pasanaco');
+            await db.delete('asistencia_reunion');
+            await db.delete('reunion');
+            await db.delete('tipo_cuota');
+            await db.insert(
+              'configuracion',
               {
-                'rol': 'tesorero',
-                'estado': 'activo',
-                'password': hashPassword('Pass1234*'),
+                'clave': 'limpieza_total_cuotas_test_v1',
+                'valor': '1',
+                'descripcion': 'Base de datos de cuotas limpia para pruebas desde cero',
+                'created_at': nowLimp,
+                'updated_at': nowLimp,
+                'sincronizado': 0,
               },
-              where: "LOWER(gmail) = 'hacienda@continental.com'",
+              conflictAlgorithm: ConflictAlgorithm.replace,
             );
           }
         } catch (_) {}
-        // Sembrar cuotas iniciales de Ayuda Económica y Reunión (sin Canastón todavía)
+        // Limpieza por única vez de asistencias, sanciones y vueltas anteriores al 23/11/2026
+        // (conserva intactos todos los registros del 23/11/2026, 24/11/2026 y fechas posteriores).
         try {
-          await _seedCuotasAyudaYReunion(db, _now());
+          final yaLimpioAsist = await db.query(
+            'configuracion',
+            where: "clave = 'limpieza_registros_antes_23nov_v1'",
+            limit: 1,
+          );
+          if (yaLimpioAsist.isEmpty) {
+            final nowLimp2 = _now();
+            const fechaCorte = '2026-11-23';
+            await db.delete(
+              'sancion',
+              where: "SUBSTR(COALESCE(NULLIF(TRIM(fecha), ''), created_at), 1, 10) < ?",
+              whereArgs: [fechaCorte],
+            );
+            await db.delete(
+              'vueltas',
+              where: "SUBSTR(COALESCE(NULLIF(TRIM(fecha), ''), created_at), 1, 10) < ?",
+              whereArgs: [fechaCorte],
+            );
+            await db.delete(
+              'asistencia',
+              where: "SUBSTR(COALESCE(NULLIF(TRIM(fecha), ''), created_at), 1, 10) < ?",
+              whereArgs: [fechaCorte],
+            );
+            await db.insert(
+              'configuracion',
+              {
+                'clave': 'limpieza_registros_antes_23nov_v1',
+                'valor': '1',
+                'descripcion': 'Eliminación única de registros operativos anteriores al 23/11/2026',
+                'created_at': nowLimp2,
+                'updated_at': nowLimp2,
+                'sincronizado': 0,
+              },
+              conflictAlgorithm: ConflictAlgorithm.replace,
+            );
+          }
+        } catch (_) {}
+        // Eliminar marcaciones accidentales por GPS del 27/11/2026 (emulador y rebote bajo techo ±21 m)
+        try {
+          await db.delete(
+            'sancion',
+            where: "id_asistencia IN ('7018071b-3174-47ab-a444-4ec4bf6802ff', '1573be3f-a21c-4817-b775-9413923098a3', 'ff262d8a-0ec0-4027-87bd-e35c2517f8dd')",
+          );
+          await db.delete(
+            'asistencia',
+            where: "id_asistencia IN ('7018071b-3174-47ab-a444-4ec4bf6802ff', '1573be3f-a21c-4817-b775-9413923098a3', 'ff262d8a-0ec0-4027-87bd-e35c2517f8dd')",
+          );
         } catch (_) {}
         // Asegurar columnas extendidas para el módulo de Pasanaco (doble fecha y acta de sorteo)
         await asegurarColumnasPasanaco(db);
+        // Asegurar que la tabla usuario acepte el rol 'inspector' (con permisos de superadmin)
+        await asegurarRolInspector(db);
+        // Instalar triggers de captura automática para sincronización con Supabase
+        try {
+          await SupabaseSyncService.instance.instalarTriggersSQLite(db);
+        } catch (_) {}
       },
     );
+  }
+
+  /// Asegura en caliente que el CHECK de la tabla `usuario` permita el rol `'inspector'`
+  /// (mismos privilegios totales que `superadmin`) y no bloquee la promoción de conductores
+  /// sin correo registrado desde el módulo de Directorio.
+  Future<void> asegurarRolInspector([Database? dbOverride]) async {
+    final db = dbOverride ?? await database;
+    try {
+      final res = await db.rawQuery(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'usuario'",
+      );
+      if (res.isEmpty) return;
+      final ddl = (res.first['sql'] ?? '').toString();
+      // Si la tabla ya incluye 'inspector' y no exige gmail obligatorio, no se recrea
+      if (ddl.contains("'inspector'") && !ddl.contains("gmail IS NOT NULL")) {
+        return;
+      }
+
+      await db.execute('PRAGMA foreign_keys = OFF');
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS usuario_inspector_mig (
+          id_usuario     TEXT PRIMARY KEY,
+          rol            TEXT NOT NULL
+                         CHECK (rol IN ('superadmin','inspector','admin','supervisor','conductor','tesorero')),
+          nombre         TEXT NOT NULL,
+          estado         TEXT NOT NULL DEFAULT 'activo',
+          gmail          TEXT UNIQUE,
+          password       TEXT NOT NULL,
+          fecha_creacion TEXT NOT NULL,
+          created_at     TEXT NOT NULL,
+          updated_at     TEXT NOT NULL,
+          sincronizado   INTEGER NOT NULL DEFAULT 0
+        )
+      ''');
+      await db.execute('''
+        INSERT OR IGNORE INTO usuario_inspector_mig
+          (id_usuario, rol, nombre, estado, gmail, password, fecha_creacion, created_at, updated_at, sincronizado)
+        SELECT id_usuario, rol, nombre, estado, gmail, password, fecha_creacion, created_at, updated_at, sincronizado
+        FROM usuario
+      ''');
+      await db.execute('DROP TABLE usuario');
+      await db.execute('ALTER TABLE usuario_inspector_mig RENAME TO usuario');
+      await db.execute('PRAGMA foreign_keys = ON');
+
+      // Reinstalar triggers de sincronización sobre la tabla recreada
+      try {
+        await SupabaseSyncService.instance.instalarTriggersSQLite(db);
+      } catch (_) {}
+    } catch (_) {
+      try {
+        await db.execute('PRAGMA foreign_keys = ON');
+      } catch (_) {}
+    }
   }
 
   /// Asegura en caliente que las tablas de Pasanaco tengan las columnas extendidas,
@@ -289,13 +417,13 @@ class DatabaseHelper {
     }
 
     if (oldVersion < 3) {
-      // 1. Recrear tabla usuario para permitir el rol 'tesorero'
+      // 1. Recrear tabla usuario para permitir los roles 'tesorero' e 'inspector'
       await db.execute('PRAGMA foreign_keys = OFF');
       await db.execute('''
         CREATE TABLE IF NOT EXISTS usuario_v3 (
           id_usuario     TEXT PRIMARY KEY,
           rol            TEXT NOT NULL
-                         CHECK (rol IN ('superadmin','admin','supervisor','conductor','tesorero')),
+                         CHECK (rol IN ('superadmin','inspector','admin','supervisor','conductor','tesorero')),
           nombre         TEXT NOT NULL,
           estado         TEXT NOT NULL DEFAULT 'activo',
           gmail          TEXT UNIQUE,
@@ -303,8 +431,7 @@ class DatabaseHelper {
           fecha_creacion TEXT NOT NULL,
           created_at     TEXT NOT NULL,
           updated_at     TEXT NOT NULL,
-          sincronizado   INTEGER NOT NULL DEFAULT 0,
-          CHECK (rol = 'conductor' OR gmail IS NOT NULL)
+          sincronizado   INTEGER NOT NULL DEFAULT 0
         )
       ''');
       await db.execute('''
@@ -575,9 +702,10 @@ class DatabaseHelper {
           'punto_de_control',
           {
             'nombre': 'Cruce Villadela',
+            // Coordenadas oficiales ruta larga (Cruce Villadela)
             'latitud': -16.53454833,
-            'longitud': -68.191605,
-            'radio_m': 100,
+            'longitud': -68.19160500,
+            'radio_m': 20,
             'orden': 1,
             'activo': 1,
             'es_punto_asistencia': 1,
@@ -591,9 +719,10 @@ class DatabaseHelper {
             'punto_de_control',
             {
               'nombre': 'Teleférico Amarillo - Mirador',
+              // Coordenadas oficiales ruta larga (Teleférico Amarillo)
               'latitud': -16.51834167,
               'longitud': -68.15143667,
-              'radio_m': 100,
+              'radio_m': 20,
               'orden': 2,
               'activo': 1,
               'es_punto_asistencia': 0,
@@ -609,8 +738,8 @@ class DatabaseHelper {
           'id_punto': _uuid.v4(),
           'nombre': 'Cruce Villadela',
           'latitud': -16.53454833,
-          'longitud': -68.191605,
-          'radio_m': 100,
+          'longitud': -68.19160500,
+          'radio_m': 20,
           'orden': 1,
           'activo': 1,
           'es_punto_asistencia': 1,
@@ -624,7 +753,7 @@ class DatabaseHelper {
           'nombre': 'Teleférico Amarillo - Mirador',
           'latitud': -16.51834167,
           'longitud': -68.15143667,
-          'radio_m': 100,
+          'radio_m': 20,
           'orden': 2,
           'activo': 1,
           'es_punto_asistencia': 0,
@@ -742,8 +871,9 @@ class DatabaseHelper {
     await db.execute('''
       CREATE TABLE usuario (
         id_usuario     TEXT PRIMARY KEY,
+        -- Incluye 'inspector' con los mismos privilegios totales que 'superadmin'
         rol            TEXT NOT NULL
-                       CHECK (rol IN ('superadmin','admin','supervisor','conductor','tesorero')),
+                       CHECK (rol IN ('superadmin','inspector','admin','supervisor','conductor','tesorero')),
         nombre         TEXT NOT NULL,
         estado         TEXT NOT NULL DEFAULT 'activo',
         gmail          TEXT UNIQUE,
@@ -751,9 +881,7 @@ class DatabaseHelper {
         fecha_creacion TEXT NOT NULL,
         created_at     TEXT NOT NULL,
         updated_at     TEXT NOT NULL,
-        sincronizado   INTEGER NOT NULL DEFAULT 0,
-        -- Solo el conductor puede no tener correo (entra con su CI)
-        CHECK (rol = 'conductor' OR gmail IS NOT NULL)
+        sincronizado   INTEGER NOT NULL DEFAULT 0
       )
     ''');
 
@@ -1119,13 +1247,21 @@ class DatabaseHelper {
     await _seed(db);
   }
 
+  /// Genera un UUID determinístico para registros semilla, garantizando que
+  /// todos los dispositivos generen exactamente el mismo ID base.
+  String _seedUuid(String key) {
+    final hex =
+        sha256.convert(utf8.encode('continental_seed_v1:$key')).toString();
+    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-5${hex.substring(13, 16)}-8${hex.substring(17, 20)}-${hex.substring(20, 32)}';
+  }
+
   /// Datos iniciales: Único usuario predeterminado del sistema (superadmin) y los 7 tipos de cuota base.
   Future<void> _seed(Database db) async {
-    final now = _now();
+    const now = kSupabaseSeedTimestamp;
 
     // 1. Usuarios maestros predeterminados: SUPERADMIN y SECRETARIO DE HACIENDA
     await db.insert('usuario', {
-      'id_usuario': _uuid.v4(),
+      'id_usuario': _seedUuid('usuario:superadmin@continental.com'),
       'rol': 'superadmin',
       'nombre': 'Super Administrador',
       'estado': 'activo',
@@ -1138,7 +1274,7 @@ class DatabaseHelper {
     });
 
     await db.insert('usuario', {
-      'id_usuario': _uuid.v4(),
+      'id_usuario': _seedUuid('usuario:hacienda@continental.com'),
       'rol': 'tesorero',
       'nombre': 'Secretario de Hacienda',
       'estado': 'activo',
@@ -1152,13 +1288,13 @@ class DatabaseHelper {
 
 
 
-    // Puntos de control georreferenciados para sindicato Continental (Geo Tracker oficial)
+    // Puntos de control oficiales de la ruta larga (14.72 km: Cruce Villadela <-> Teleférico Amarillo)
     await db.insert('punto_de_control', {
-      'id_punto': _uuid.v4(),
+      'id_punto': _seedUuid('punto:cruce_villadela'),
       'nombre': 'Cruce Villadela',
       'latitud': -16.53454833,
-      'longitud': -68.191605,
-      'radio_m': 100,
+      'longitud': -68.19160500,
+      'radio_m': 20,
       'orden': 1,
       'activo': 1,
       'es_punto_asistencia': 1,
@@ -1169,11 +1305,11 @@ class DatabaseHelper {
     });
 
     await db.insert('punto_de_control', {
-      'id_punto': _uuid.v4(),
+      'id_punto': _seedUuid('punto:teleferico_amarillo'),
       'nombre': 'Teleférico Amarillo - Mirador',
       'latitud': -16.51834167,
       'longitud': -68.15143667,
-      'radio_m': 100,
+      'radio_m': 20,
       'orden': 2,
       'activo': 1,
       'es_punto_asistencia': 0,
@@ -1216,9 +1352,6 @@ class DatabaseHelper {
 
     // 2. Siembra de los 10 conductores oficiales del sindicato con sus vehículos
     await _seedConductores(db, now);
-
-    // 3. Siembra de cuotas iniciales: Ayuda Económica y Reunión (sin Canastón todavía)
-    await _seedCuotasAyudaYReunion(db, now);
   }
 
   /// Siembra o repara los 10 conductores institucionales con su usuario, licencia y vehículo asignado.
@@ -1245,25 +1378,11 @@ class DatabaseHelper {
         );
 
         if (existe.isNotEmpty) {
-          final idUsuarioExistente = existe.first['id_usuario']?.toString();
-          if (idUsuarioExistente != null && idUsuarioExistente.isNotEmpty) {
-            await db.update(
-              'usuario',
-              {
-                'estado': 'activo',
-                'password': passHash,
-                if (c.containsKey('rol')) 'rol': rolSeed,
-                'updated_at': now,
-              },
-              where: 'id_usuario = ?',
-              whereArgs: [idUsuarioExistente],
-            );
-          }
           continue;
         }
 
         // Verificar si ya existe un usuario con ese correo para reutilizarlo sin violar UNIQUE(gmail)
-        String idUsuario = _uuid.v4();
+        String idUsuario = _seedUuid('usuario_ci:$ciNorm');
         final gmailSeed = c['gmail']?.toString().trim().toLowerCase();
         if (gmailSeed != null && gmailSeed.isNotEmpty) {
           final usuExistente = await db.query(
@@ -1274,18 +1393,6 @@ class DatabaseHelper {
           );
           if (usuExistente.isNotEmpty) {
             idUsuario = usuExistente.first['id_usuario'].toString();
-            await db.update(
-              'usuario',
-              {
-                'rol': rolSeed,
-                'nombre': c['nombre'],
-                'estado': 'activo',
-                'password': passHash,
-                'updated_at': now,
-              },
-              where: 'id_usuario = ?',
-              whereArgs: [idUsuario],
-            );
           } else {
             await db.insert('usuario', {
               'id_usuario': idUsuario,
@@ -1315,7 +1422,7 @@ class DatabaseHelper {
           });
         }
 
-        final idConductor = _uuid.v4();
+        final idConductor = _seedUuid('conductor_ci:$ciNorm');
         await db.insert(
           'conductor',
           {
@@ -1345,7 +1452,7 @@ class DatabaseHelper {
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
 
-        String idAuto = _uuid.v4();
+        String idAuto = _seedUuid('auto_placa:$placaNorm');
         final autoExistente = await db.query(
           'automovil',
           where: 'placa = ? OR placa_normalizada = ?',
@@ -1388,6 +1495,7 @@ class DatabaseHelper {
   }
 
   /// Siembra cuotas iniciales de Ayuda Económica y Multas por Falta a Reunión (sin Canastón todavía).
+  // ignore: unused_element
   Future<void> _seedCuotasAyudaYReunion(Database db, String now) async {
     final yaSembrado = await db.query(
       'configuracion',
@@ -1411,7 +1519,7 @@ class DatabaseHelper {
 
     final usuariosAdmin = await db.query(
       'usuario',
-      orderBy: "CASE WHEN rol = 'superadmin' THEN 0 ELSE 1 END",
+      orderBy: "CASE WHEN rol IN ('superadmin','inspector') THEN 0 ELSE 1 END",
       limit: 1,
     );
     if (usuariosAdmin.isEmpty) return;
@@ -1451,8 +1559,8 @@ class DatabaseHelper {
       limit: 1,
     );
     if (existeAyuda1.isEmpty) {
-      final idTipoAyuda1 = _uuid.v4();
-      final idLote1 = _uuid.v4();
+      final idTipoAyuda1 = _seedUuid('tipo_cuota:ayuda1');
+      final idLote1 = _seedUuid('lote:ayuda1');
       await db.insert('tipo_cuota', {
         'id_tipo_cuota': idTipoAyuda1,
         'nombre': nombreAyuda1,
@@ -1479,7 +1587,7 @@ class DatabaseHelper {
         final pagado = !esPendienteDemo;
         if (pagado) pagadosCount++;
 
-        final idCuota = _uuid.v4();
+        final idCuota = _seedUuid('cuota:ayuda1:$ciC');
         await db.insert('cuota', {
           'id_cuota': idCuota,
           'id_conductor': idC,
@@ -1503,7 +1611,7 @@ class DatabaseHelper {
           await db.insert(
             'pago',
             {
-              'id_pago': _uuid.v4(),
+              'id_pago': _seedUuid('pago:$nroRec'),
               'id_cuota': idCuota,
               'monto': 100.0,
               'fecha': hoyStr,
@@ -1532,8 +1640,8 @@ class DatabaseHelper {
       limit: 1,
     );
     if (existeAyuda2.isEmpty) {
-      final idTipoAyuda2 = _uuid.v4();
-      final idLote2 = _uuid.v4();
+      final idTipoAyuda2 = _seedUuid('tipo_cuota:ayuda2');
+      final idLote2 = _seedUuid('lote:ayuda2');
       await db.insert('tipo_cuota', {
         'id_tipo_cuota': idTipoAyuda2,
         'nombre': nombreAyuda2,
@@ -1551,10 +1659,11 @@ class DatabaseHelper {
       int idxRec = 0;
       for (final c in conductores) {
         final idC = c['id_conductor'].toString();
+        final ciC = c['ci']?.toString() ?? '';
         if (idC == idBenef2) continue;
         idxRec++;
 
-        final idCuota = _uuid.v4();
+        final idCuota = _seedUuid('cuota:ayuda2:$ciC');
         await db.insert('cuota', {
           'id_cuota': idCuota,
           'id_conductor': idC,
@@ -1577,7 +1686,7 @@ class DatabaseHelper {
         await db.insert(
           'pago',
           {
-            'id_pago': _uuid.v4(),
+            'id_pago': _seedUuid('pago:$nroRec'),
             'id_cuota': idCuota,
             'monto': 50.0,
             'fecha': hace3DiasStr,
@@ -1605,8 +1714,8 @@ class DatabaseHelper {
       limit: 1,
     );
     if (existeReunion1.isEmpty) {
-      final idReunion1 = _uuid.v4();
-      final idTipoMulta1 = _uuid.v4();
+      final idReunion1 = _seedUuid('reunion:1');
+      final idTipoMulta1 = _seedUuid('tipo_cuota:multa1');
 
       await db.insert('reunion', {
         'id_reunion': idReunion1,
@@ -1647,7 +1756,7 @@ class DatabaseHelper {
             : (esLicencia ? 'licencia' : 'presente');
 
         await db.insert('asistencia_reunion', {
-          'id_asistencia_reunion': _uuid.v4(),
+          'id_asistencia_reunion': _seedUuid('asist_reunion:1:$ciC'),
           'id_reunion': idReunion1,
           'id_conductor': idC,
           'estado': estadoAsist,
@@ -1660,7 +1769,7 @@ class DatabaseHelper {
           idxMulta++;
           // Carlos Nina Huanca ya pagó su multa; Juan Carlos Quispe y Miguel Angel Choque la tienen pendiente
           final multaPagada = ciC == '6938475';
-          final idCuotaMulta = _uuid.v4();
+          final idCuotaMulta = _seedUuid('cuota:multa1:$ciC');
           await db.insert('cuota', {
             'id_cuota': idCuotaMulta,
             'id_conductor': idC,
@@ -1683,7 +1792,7 @@ class DatabaseHelper {
             await db.insert(
               'pago',
               {
-                'id_pago': _uuid.v4(),
+                'id_pago': _seedUuid('pago:$nroRec'),
                 'id_cuota': idCuotaMulta,
                 'monto': 50.0,
                 'fecha': hoyStr,
@@ -1713,7 +1822,7 @@ class DatabaseHelper {
       limit: 1,
     );
     if (existeReunion2.isEmpty) {
-      final idReunion2 = _uuid.v4();
+      final idReunion2 = _seedUuid('reunion:2');
       await db.insert('reunion', {
         'id_reunion': idReunion2,
         'fecha': hoyStr,
@@ -1731,7 +1840,7 @@ class DatabaseHelper {
         final estadoAsist =
             (ciC == '8392012' || ciC == '4928371') ? 'falta' : 'presente';
         await db.insert('asistencia_reunion', {
-          'id_asistencia_reunion': _uuid.v4(),
+          'id_asistencia_reunion': _seedUuid('asist_reunion:2:$ciC'),
           'id_reunion': idReunion2,
           'id_conductor': idC,
           'estado': estadoAsist,
@@ -1791,6 +1900,7 @@ class DatabaseHelper {
       },
       conflictAlgorithm: ConflictAlgorithm.abort,
     );
+    SupabaseSyncService.instance.notificarCambioLocal();
     return id;
   }
 
@@ -1831,7 +1941,7 @@ class DatabaseHelper {
     Map<String, dynamic> datos,
   ) async {
     final db = await database;
-    return db.update(
+    final res = await db.update(
       tabla,
       {
         ...datos,
@@ -1841,16 +1951,20 @@ class DatabaseHelper {
       where: '${_pk[tabla]} = ?',
       whereArgs: [id],
     );
+    SupabaseSyncService.instance.notificarCambioLocal();
+    return res;
   }
 
   /// DELETE: elimina por id.
   Future<int> eliminar(String tabla, String id) async {
     final db = await database;
-    return db.delete(
+    final res = await db.delete(
       tabla,
       where: '${_pk[tabla]} = ?',
       whereArgs: [id],
     );
+    SupabaseSyncService.instance.notificarCambioLocal();
+    return res;
   }
 
   // ---------------------------------------------------------------------------
@@ -1892,17 +2006,23 @@ class DatabaseHelper {
       }
     }
 
+    // Sincronizar con Supabase antes de autenticar para reconocer usuarios
+    // o contraseñas creadas/modificadas en otros dispositivos.
+    try {
+      await SupabaseSyncService.instance.sincronizarAhora(forzarPull: true);
+    } catch (_) {}
+
     var res = await buscar();
     if (res.isEmpty) {
       // Si la BD venía de una migración antigua donde no se sembraron los conductores semilla,
       // sembrarlos/repararlos automáticamente y volver a intentar.
-      await _seedConductores(db, _now());
+      await _seedConductores(db, kSupabaseSeedTimestamp);
       res = await buscar();
     }
     return res.isEmpty ? null : res.first;
   }
 
-  /// Crea un usuario de personal (superadmin, admin o supervisor).
+  /// Crea un usuario de personal (superadmin, inspector, admin, supervisor o tesorero).
   /// Siempre requiere correo, porque no tienen CI en el sistema.
   Future<String> crearUsuarioStaff({
     required String rol,
@@ -1910,8 +2030,9 @@ class DatabaseHelper {
     required String gmail,
     required String password,
   }) async {
-    assert(['superadmin', 'admin', 'supervisor'].contains(rol));
+    assert(['superadmin', 'inspector', 'admin', 'supervisor', 'tesorero'].contains(rol));
     final db = await database;
+    await asegurarRolInspector(db);
     final now = _now();
     final id = _uuid.v4();
     await db.insert('usuario', {
@@ -2389,9 +2510,115 @@ class DatabaseHelper {
     }
   }
 
+  /// Verifica si un conductor tiene obligaciones pendientes (cuotas impagas/parciales,
+  /// sanciones con vueltas por cumplir o participación en Pasanakus activos) que impidan
+  /// darlo de baja o cambiarlo a estado 'inactivo'.
+  Future<Map<String, dynamic>> verificarPendientesParaBajaConductor(
+    String idUsuario,
+  ) async {
+    final db = await database;
+    final condRows = await db.query(
+      'conductor',
+      columns: ['id_conductor'],
+      where: 'id_usuario = ? OR id_conductor = ?',
+      whereArgs: [idUsuario, idUsuario],
+      limit: 1,
+    );
+    if (condRows.isEmpty) {
+      return {
+        'tiene_pendientes': false,
+        'cuotas_pendientes': 0,
+        'monto_deuda': 0.0,
+        'sanciones_pendientes': 0,
+        'vueltas_pendientes': 0,
+        'pasanakus_activos': 0,
+        'motivos': <String>[],
+      };
+    }
+
+    final idConductor = condRows.first['id_conductor']?.toString() ?? '';
+
+    final cuotasRes = await db.rawQuery('''
+      SELECT COUNT(*) AS cant,
+             COALESCE(SUM(CASE WHEN (monto - COALESCE(monto_pagado, 0)) > 0
+                               THEN (monto - COALESCE(monto_pagado, 0))
+                               ELSE 0 END), 0) AS deuda
+      FROM cuota
+      WHERE id_conductor = ?
+        AND LOWER(estado) IN ('pendiente', 'parcial')
+    ''', [idConductor]);
+    final cuotasPendientes = (cuotasRes.first['cant'] as num?)?.toInt() ?? 0;
+    final montoDeuda = (cuotasRes.first['deuda'] as num?)?.toDouble() ?? 0.0;
+
+    final sancionesRes = await db.rawQuery('''
+      SELECT COUNT(*) AS cant,
+             COALESCE(SUM(CASE WHEN (vueltas_asignadas - vueltas_cumplidas) > 0
+                               THEN (vueltas_asignadas - vueltas_cumplidas)
+                               ELSE 0 END), 0) AS vueltas
+      FROM sancion
+      WHERE id_conductor = ?
+        AND LOWER(estado) = 'pendiente'
+    ''', [idConductor]);
+    final sancionesPendientes =
+        (sancionesRes.first['cant'] as num?)?.toInt() ?? 0;
+    final vueltasPendientes =
+        (sancionesRes.first['vueltas'] as num?)?.toInt() ?? 0;
+
+    final pasanacoRes = await db.rawQuery('''
+      SELECT COUNT(*) AS cant
+      FROM participante_pasanaco pp
+      JOIN pasanaco p ON p.id_pasanaco = pp.id_pasanaco
+      WHERE pp.id_conductor = ?
+        AND LOWER(p.estado) = 'activo'
+    ''', [idConductor]);
+    final pasanakusActivos = (pasanacoRes.first['cant'] as num?)?.toInt() ?? 0;
+
+    final motivos = <String>[];
+    if (cuotasPendientes > 0) {
+      final deudaTxt = montoDeuda > 0
+          ? ' (Bs. ${montoDeuda.toStringAsFixed(montoDeuda.truncateToDouble() == montoDeuda ? 0 : 2)})'
+          : '';
+      motivos.add(
+        'Tiene $cuotasPendientes cuota${cuotasPendientes == 1 ? '' : 's'} pendiente${cuotasPendientes == 1 ? '' : 's'} por pagar$deudaTxt',
+      );
+    }
+    if (sancionesPendientes > 0) {
+      final vueltasTxt = vueltasPendientes > 0
+          ? ' ($vueltasPendientes vuelta${vueltasPendientes == 1 ? '' : 's'} de castigo)'
+          : '';
+      motivos.add(
+        'Tiene $sancionesPendientes sanción${sancionesPendientes == 1 ? '' : 'es'} pendiente${sancionesPendientes == 1 ? '' : 's'}$vueltasTxt',
+      );
+    }
+    if (pasanakusActivos > 0) {
+      motivos.add(
+        'Participa en $pasanakusActivos Pasanaku${pasanakusActivos == 1 ? '' : 's'} activo${pasanakusActivos == 1 ? '' : 's'}',
+      );
+    }
+
+    return {
+      'tiene_pendientes': motivos.isNotEmpty,
+      'cuotas_pendientes': cuotasPendientes,
+      'monto_deuda': montoDeuda,
+      'sanciones_pendientes': sancionesPendientes,
+      'vueltas_pendientes': vueltasPendientes,
+      'pasanakus_activos': pasanakusActivos,
+      'motivos': motivos,
+    };
+  }
+
   /// Da de baja lógica a un conductor (cambia su estado a 'inactivo' y registra fecha y motivo).
+  /// Bloquea la baja si el conductor tiene cuotas, sanciones o Pasanakus pendientes.
   /// CONSERVA ÍNTEGRO todo su historial de asistencias, vueltas, sanciones, cuotas y pagos.
   Future<void> darDeBajaConductor(String idUsuario, {String? motivo}) async {
+    final check = await verificarPendientesParaBajaConductor(idUsuario);
+    if (check['tiene_pendientes'] == true) {
+      final motivos = (check['motivos'] as List).join(' • ');
+      throw StateError(
+        'No se puede dar de baja al conductor porque tiene pendientes: $motivos.',
+      );
+    }
+
     final db = await database;
     final now = _now();
     final motivoFinal = (motivo != null && motivo.trim().isNotEmpty)
@@ -2422,6 +2649,7 @@ class DatabaseHelper {
         whereArgs: [idUsuario],
       );
     });
+    SupabaseSyncService.instance.notificarCambioLocal();
   }
 
   /// Reactiva a un conductor inactivo regresándolo a estado 'activo' y limpiando la baja.
@@ -2452,6 +2680,7 @@ class DatabaseHelper {
         whereArgs: [idUsuario],
       );
     });
+    SupabaseSyncService.instance.notificarCambioLocal();
   }
 
   /// Verifica en una sola consulta todos los campos únicos de un conductor
@@ -2721,7 +2950,7 @@ class DatabaseHelper {
     );
   }
 
-  /// Promueve o asigna a un conductor un cargo en el Directorio (tesorero, supervisor, admin).
+  /// Promueve o asigna a un conductor un cargo en el Directorio (inspector, tesorero, supervisor, admin).
   /// Actualiza su rol en la tabla `usuario` y opcionalmente su correo o contraseña.
   Future<void> designarConductorDirectorio({
     required String idUsuario,
@@ -2730,6 +2959,7 @@ class DatabaseHelper {
     String? password,
   }) async {
     final db = await database;
+    await asegurarRolInspector(db);
     final now = _now();
     final datos = <String, dynamic>{
       'rol': nuevoRol,
@@ -3087,41 +3317,85 @@ class DatabaseHelper {
     final horaReal = hora ??
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
 
-    return db.transaction((txn) async {
-      final sancionesPendientes = await txn.query(
-        'sancion',
-        where: "id_conductor = ? AND estado = 'pendiente'",
-        whereArgs: [idConductor],
-        orderBy: 'fecha ASC, created_at ASC',
-        limit: 1,
-      );
+    final horaInicioCastigo =
+        await getConfig('hora_inicio_castigo', '21:00') ?? '21:00';
+    final esHorarioCastigo = ReglasAsistencia.esHoraCastigo(
+      horaActual: horaReal,
+      horaInicioCastigo: horaInicioCastigo,
+    );
 
+    final resultado = await db.transaction((txn) async {
+      final sancionesPendientes = await txn.rawQuery('''
+        SELECT *
+        FROM sancion
+        WHERE id_conductor = ? AND estado = 'pendiente'
+        ORDER BY
+          CASE WHEN SUBSTR(COALESCE(NULLIF(TRIM(fecha), ''), created_at), 1, 10) = ? THEN 0 ELSE 1 END,
+          fecha DESC,
+          created_at DESC
+        LIMIT 1
+      ''', [idConductor, fechaReal]);
+
+      final solicitoSoloSancion = tipo == 'sancion';
       String tipoFinal = tipo ?? 'normal';
       String? idAsistFinal = idAsistencia;
 
-      if (tipoFinal == 'sancion' && sancionesPendientes.isNotEmpty) {
+      // Regla sindical: las vueltas de castigo SOLO cuentan a partir de las 21:00 (9:00 PM).
+      // Antes de las 21:00 son vueltas normales de trabajo y NO descuentan la sanción.
+      if (solicitoSoloSancion && !esHorarioCastigo) {
+        return {
+          'duplicada_omitida': true,
+          'fuera_horario_castigo': true,
+          'id_conductor': idConductor,
+          'fecha': fechaReal,
+          'hora': horaReal,
+          'tipo': tipoFinal,
+        };
+      }
+
+      if (esHorarioCastigo && sancionesPendientes.isNotEmpty) {
         final s = sancionesPendientes.first;
         final idSancion = s['id_sancion']?.toString() ?? '';
         final asignadas = (s['vueltas_asignadas'] as num?)?.toInt() ?? 2;
         final cumplidas = (s['vueltas_cumplidas'] as num?)?.toInt() ?? 0;
-        final nuevas = cumplidas + 1;
-        final nuevoEstado = nuevas >= asignadas ? 'cumplida' : 'pendiente';
 
-        if (idSancion.isNotEmpty) {
-          await txn.update(
-            'sancion',
-            {
-              'vueltas_cumplidas': nuevas,
-              'estado': nuevoEstado,
-              'updated_at': nowIso,
-              'sincronizado': 0,
-            },
-            where: 'id_sancion = ?',
-            whereArgs: [idSancion],
-          );
-          tipoFinal = 'sancion';
-          idAsistFinal ??= s['id_asistencia']?.toString();
+        if (cumplidas >= asignadas) {
+          if (solicitoSoloSancion) {
+            return {
+              'duplicada_omitida': true,
+              'id_conductor': idConductor,
+              'fecha': fechaReal,
+              'tipo': tipoFinal,
+            };
+          }
+        } else {
+          final nuevas = cumplidas + 1;
+          final nuevoEstado = nuevas >= asignadas ? 'cumplida' : 'pendiente';
+
+          if (idSancion.isNotEmpty) {
+            await txn.update(
+              'sancion',
+              {
+                'vueltas_cumplidas': nuevas,
+                'estado': nuevoEstado,
+                'updated_at': nowIso,
+                'sincronizado': 0,
+              },
+              where: 'id_sancion = ?',
+              whereArgs: [idSancion],
+            );
+            tipoFinal = 'sancion';
+            idAsistFinal ??= s['id_asistencia']?.toString();
+          }
         }
+      } else if (solicitoSoloSancion) {
+        // Si ya no tiene sanciones pendientes, NO insertamos vueltas de castigo duplicadas
+        return {
+          'duplicada_omitida': true,
+          'id_conductor': idConductor,
+          'fecha': fechaReal,
+          'tipo': tipoFinal,
+        };
       }
 
       final idVuelta = _uuid.v4();
@@ -3139,12 +3413,20 @@ class DatabaseHelper {
       await txn.insert('vueltas', data);
       return data;
     });
+
+    if (resultado['duplicada_omitida'] != true) {
+      SupabaseSyncService.instance.notificarCambioLocal();
+    }
+    return resultado;
   }
 
   /// sanciones_screen: sanciones con nombre del conductor.
+  /// Si se pasa [fecha] (`YYYY-MM-DD`), devuelve únicamente las sanciones de ese día
+  /// (manteniendo guardado todo el historial de días anteriores en la base de datos).
   Future<List<Map<String, dynamic>>> sancionesDetalle({
     String? idConductor,
     String? estado,
+    String? fecha,
   }) async {
     final db = await database;
     try {
@@ -3159,6 +3441,13 @@ class DatabaseHelper {
     if (estado != null) {
       condiciones.add('s.estado = ?');
       args.add(estado);
+    }
+    if (fecha != null && fecha.trim().isNotEmpty) {
+      // Filtramos por la fecha exacta del día (usando s.fecha o created_at como respaldo)
+      condiciones.add(
+        "SUBSTR(COALESCE(NULLIF(TRIM(s.fecha), ''), s.created_at), 1, 10) = ?",
+      );
+      args.add(fecha.trim().substring(0, 10));
     }
     final where = condiciones.isEmpty ? '' : 'WHERE ${condiciones.join(' AND ')}';
 
@@ -3197,7 +3486,8 @@ class DatabaseHelper {
     final hora =
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
 
-    return db.transaction((txn) async {
+    var cambioLocal = false;
+    final resultado = await db.transaction((txn) async {
       final filas = await txn.query(
         'sancion',
         where: 'id_sancion = ?',
@@ -3243,12 +3533,18 @@ class DatabaseHelper {
         'sincronizado': 0,
       });
 
+      cambioLocal = true;
       return {
         ...sancion,
         'vueltas_cumplidas': nuevas,
         'estado': estado,
       };
     });
+
+    if (cambioLocal) {
+      SupabaseSyncService.instance.notificarCambioLocal();
+    }
+    return resultado;
   }
 
   /// Datos de DEMOSTRACIÓN para el módulo de vueltas de castigo (se crean una sola vez).
@@ -3331,6 +3627,107 @@ class DatabaseHelper {
           });
         }
       }
+    }
+
+    // Reconciliar sanciones pendientes únicamente con vueltas de castigo realizadas
+    // a partir de las 21:00 (9:00 PM) o ya registradas manualmente como 'sancion'.
+    String horaInicioCastigo = '21:00';
+    try {
+      final cfg = await db.query(
+        'configuracion',
+        columns: ['valor'],
+        where: 'clave = ?',
+        whereArgs: ['hora_inicio_castigo'],
+        limit: 1,
+      );
+      if (cfg.isNotEmpty) {
+        final val = cfg.first['valor']?.toString().trim() ?? '';
+        if (val.isNotEmpty) horaInicioCastigo = val;
+      }
+    } catch (_) {}
+
+    final pendientes = await db.query(
+      'sancion',
+      where: "estado = 'pendiente'",
+    );
+    var huboReconciliacion = false;
+    for (final s in pendientes) {
+      final idSancion = s['id_sancion']?.toString() ?? '';
+      final idCond = s['id_conductor']?.toString() ?? '';
+      final idAsist = s['id_asistencia']?.toString();
+      final fechaRaw = (s['fecha']?.toString().trim().isNotEmpty == true)
+          ? s['fecha'].toString().trim()
+          : (s['created_at']?.toString() ?? hoy);
+      final fechaSancion =
+          fechaRaw.length >= 10 ? fechaRaw.substring(0, 10) : hoy;
+      final asignadas = (s['vueltas_asignadas'] as num?)?.toInt() ?? 2;
+      final cumplidas = (s['vueltas_cumplidas'] as num?)?.toInt() ?? 0;
+      if (idSancion.isEmpty || idCond.isEmpty || asignadas <= 0) continue;
+
+      final vueltasDia = await db.rawQuery('''
+        SELECT id_vuelta, hora, tipo, id_asistencia
+        FROM vueltas
+        WHERE id_conductor = ?
+          AND SUBSTR(COALESCE(NULLIF(TRIM(fecha), ''), created_at), 1, 10) = ?
+        ORDER BY created_at ASC, hora ASC
+      ''', [idCond, fechaSancion]);
+
+      // Filtrar estrictamente vueltas de castigo (>= 21:00 o ya marcadas como 'sancion')
+      final vueltasCastigo = vueltasDia.where((v) {
+        final tipo = v['tipo']?.toString().toLowerCase() ?? '';
+        final hora = v['hora']?.toString() ?? '';
+        return tipo == 'sancion' ||
+            (hora.isNotEmpty &&
+                ReglasAsistencia.esHoraCastigo(
+                  horaActual: hora,
+                  horaInicioCastigo: horaInicioCastigo,
+                ));
+      }).toList();
+
+      if (vueltasCastigo.length > cumplidas) {
+        final nuevas = vueltasCastigo.length.clamp(0, asignadas);
+        final nuevoEstado = nuevas >= asignadas ? 'cumplida' : 'pendiente';
+        await db.update(
+          'sancion',
+          {
+            'vueltas_cumplidas': nuevas,
+            'estado': nuevoEstado,
+            'updated_at': nowIso,
+            'sincronizado': 0,
+          },
+          where: 'id_sancion = ?',
+          whereArgs: [idSancion],
+        );
+
+        // Vincular las primeras [nuevas] vueltas nocturnas como vueltas de sanción
+        for (int i = 0; i < nuevas && i < vueltasCastigo.length; i++) {
+          final v = vueltasCastigo[i];
+          final idVuelta = v['id_vuelta']?.toString() ?? '';
+          if (idVuelta.isEmpty) continue;
+          if (v['tipo']?.toString() != 'sancion' ||
+              (idAsist != null &&
+                  idAsist.isNotEmpty &&
+                  v['id_asistencia']?.toString() != idAsist)) {
+            await db.update(
+              'vueltas',
+              {
+                'tipo': 'sancion',
+                if (idAsist != null && idAsist.isNotEmpty)
+                  'id_asistencia': idAsist,
+                'updated_at': nowIso,
+                'sincronizado': 0,
+              },
+              where: 'id_vuelta = ?',
+              whereArgs: [idVuelta],
+            );
+          }
+        }
+        huboReconciliacion = true;
+      }
+    }
+
+    if (huboReconciliacion) {
+      SupabaseSyncService.instance.notificarCambioLocal();
     }
   }
 
@@ -3487,6 +3884,9 @@ class DatabaseHelper {
   Future<Map<String, num>> resumenHome() async {
     final hoy = DateTime.now().toIso8601String().substring(0, 10);
     final db = await database;
+    try {
+      await _sincronizarHorariosSancionesEnTxn(db);
+    } catch (_) {}
     final deuda = await db.rawQuery(
         "SELECT COALESCE(SUM(monto), 0) AS total FROM cuota WHERE estado = 'pendiente'");
     final cuotasCreadas = await _contar(
@@ -3497,39 +3897,71 @@ class DatabaseHelper {
           await _contar("SELECT COUNT(*) FROM conductor WHERE estado = 'activo'"),
       'asistencias_hoy':
           await _contar('SELECT COUNT(*) FROM asistencia WHERE fecha = ?', [hoy]),
+      // Sanciones pendientes únicamente del día actual (cada día inicia de cero; historial se guarda para reportes)
       'sanciones_pendientes': await _contar(
-          "SELECT COUNT(*) FROM sancion WHERE estado = 'pendiente'"),
+          "SELECT COUNT(*) FROM sancion WHERE estado = 'pendiente' AND SUBSTR(COALESCE(NULLIF(TRIM(fecha), ''), created_at), 1, 10) = ?",
+          [hoy]),
       'cuotas_pendientes_monto': (deuda.first['total'] as num?) ?? 0,
       'cuotas_creadas': cuotasCreadas,
     };
   }
 
   /// Números personalizados para la vista de inicio del Conductor autenticado.
+  /// Solo suma como deuda las cuotas cuya fecha de pago ya pasó (< hoy) o multas inmediatas.
   Future<Map<String, dynamic>> resumenConductor(String idConductor) async {
     final hoy = DateTime.now().toIso8601String().substring(0, 10);
     final db = await database;
+    try {
+      await _sincronizarHorariosSancionesEnTxn(db);
+    } catch (_) {}
+    // Ignora cuotas con fecha_vencimiento futura (> hoy); solo suma cuando ya pisamos su día exacto (<= hoy)
     final deuda = await db.rawQuery(
-        "SELECT COALESCE(SUM(monto - COALESCE(monto_pagado, 0)), 0) AS total FROM cuota WHERE id_conductor = ? AND estado IN ('pendiente', 'parcial')",
-        [idConductor]);
-
-    final asistioHoy = await _contar(
-        'SELECT COUNT(*) FROM asistencia WHERE id_conductor = ? AND fecha = ?',
+        "SELECT COALESCE(SUM(monto - COALESCE(monto_pagado, 0)), 0) AS total "
+        "FROM cuota "
+        "WHERE id_conductor = ? "
+        "  AND estado IN ('pendiente', 'parcial') "
+        "  AND ((fecha_vencimiento IS NULL OR TRIM(fecha_vencimiento) = '') OR SUBSTR(fecha_vencimiento, 1, 10) <= ?)",
         [idConductor, hoy]);
+
+    // Consultar la asistencia real de hoy (estado y hora de llegada) para mostrar el estado exacto en Inicio
+    final asistRows = await db.query(
+      'asistencia',
+      columns: ['estado', 'hora_llegada'],
+      where: 'id_conductor = ? AND fecha = ?',
+      whereArgs: [idConductor, hoy],
+      orderBy: 'created_at DESC',
+      limit: 1,
+    );
+    final asistioHoy = asistRows.isNotEmpty ? 1 : 0;
+    final asistenciaEstadoHoy = asistRows.isNotEmpty
+        ? asistRows.first['estado']?.toString().toLowerCase().trim()
+        : null;
+    final asistenciaHoraHoy = asistRows.isNotEmpty
+        ? asistRows.first['hora_llegada']?.toString().trim()
+        : null;
+
+    // Obtener horario activo (por defecto 07:30 + 30 min = 08:00) para evaluar Pendiente vs No asistió
+    final horarioActivo = await obtenerHorarioActivo();
+    final horarioInicio = horarioActivo?['hora_entrada']?.toString() ?? '07:30';
+    final horarioToleranciaMin =
+        (horarioActivo?['tolerancia_min'] as num?)?.toInt() ?? 30;
 
     final vueltasHoy = await _contar(
         'SELECT COUNT(*) FROM vueltas WHERE id_conductor = ? AND fecha = ?',
         [idConductor, hoy]);
 
+    // Cada día las vueltas de castigo se resetean a cero: solo evaluamos sanciones de HOY
+    // (las de días anteriores quedan guardadas en la BD únicamente para el historial/reportes).
     final sancionesPendientes = await _contar(
-        "SELECT COUNT(*) FROM sancion WHERE id_conductor = ? AND estado = 'pendiente'",
-        [idConductor]);
+        "SELECT COUNT(*) FROM sancion WHERE id_conductor = ? AND estado = 'pendiente' AND SUBSTR(COALESCE(NULLIF(TRIM(fecha), ''), created_at), 1, 10) = ?",
+        [idConductor, hoy]);
 
-    // Buscar sanciones del conductor (prioridad: pendientes primero, luego la más reciente)
+    // Buscar sanciones del conductor únicamente del día de HOY
     final sanciones = await db.query(
       'sancion',
-      where: 'id_conductor = ?',
-      whereArgs: [idConductor],
-      orderBy: "CASE WHEN estado = 'pendiente' THEN 0 ELSE 1 END, fecha DESC, created_at DESC",
+      where: "id_conductor = ? AND SUBSTR(COALESCE(NULLIF(TRIM(fecha), ''), created_at), 1, 10) = ?",
+      whereArgs: [idConductor, hoy],
+      orderBy: "CASE WHEN estado = 'pendiente' THEN 0 ELSE 1 END, created_at DESC",
     );
 
     int vueltasCastigoAsignadas = 0;
@@ -3555,6 +3987,10 @@ class DatabaseHelper {
 
     return {
       'asistio_hoy': asistioHoy,
+      'asistencia_estado_hoy': asistenciaEstadoHoy,
+      'asistencia_hora_hoy': asistenciaHoraHoy,
+      'horario_inicio': horarioInicio,
+      'horario_tolerancia_min': horarioToleranciaMin,
       'vueltas_hoy': vueltasHoy,
       'sanciones_pendientes': sancionesPendientes,
       'cuotas_pendientes_monto': (deuda.first['total'] as num?) ?? 0,

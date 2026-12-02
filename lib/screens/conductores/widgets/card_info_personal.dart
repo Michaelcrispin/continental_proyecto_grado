@@ -127,17 +127,15 @@ class CardInformacionPersonal extends StatelessWidget {
   }
 }
 
-/// Tarjeta 2: Estado del Conductor (Habilitado / Inactivo y Botón de Baja/Reactivar)
+/// Tarjeta 2: Estado del Conductor (Habilitado / Inactivo)
 class CardEstadoConductor extends StatelessWidget {
   final Map<String, dynamic> conductor;
   final bool esActivo;
-  final ValueChanged<bool> onCambiarEstado;
 
   const CardEstadoConductor({
     super.key,
     required this.conductor,
     required this.esActivo,
-    required this.onCambiarEstado,
   });
 
   @override
@@ -173,7 +171,7 @@ class CardEstadoConductor extends StatelessWidget {
             decoration: BoxDecoration(
               color: esActivo
                   ? const Color(0xFF10B981)
-                  : const Color(0xFFEF4444),
+                  : const Color(0xFF64748B),
               borderRadius: BorderRadius.circular(14),
             ),
             child: Text(
@@ -202,7 +200,7 @@ class CardEstadoConductor extends StatelessWidget {
             const SizedBox(height: 10),
             DetalleDatoItem(
               icon: Icons.event_busy_outlined,
-              label: 'Fecha de baja',
+              label: 'Fecha de desactivación',
               value: fechaBajaCorta,
             ),
           ],
@@ -210,48 +208,10 @@ class CardEstadoConductor extends StatelessWidget {
             const SizedBox(height: 10),
             DetalleDatoItem(
               icon: Icons.notes_outlined,
-              label: 'Motivo de baja',
+              label: 'Motivo',
               value: motivoBaja,
             ),
           ],
-          const SizedBox(height: 16),
-          // Botón de acción rápida: Dar de baja o Reactivar
-          SizedBox(
-            width: double.infinity,
-            child: esActivo
-                ? OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: const Color(0xFFEF4444),
-                      side: const BorderSide(color: Color(0xFFEF4444)),
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    icon: const Icon(Icons.person_off_outlined, size: 18),
-                    label: const Text(
-                      'Dar de baja (Inactivar)',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    onPressed: () => onCambiarEstado(true),
-                  )
-                : ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF10B981),
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    icon: const Icon(Icons.check_circle_outline, size: 18),
-                    label: const Text(
-                      'Reactivar Conductor',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    onPressed: () => onCambiarEstado(false),
-                  ),
-          ),
         ],
       ),
     );

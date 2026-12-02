@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-enum AppBottomTab { asistencias, vueltas, inicio, sanciones, cuotas }
+enum AppBottomTab { inicio, asistencias, sanciones, cuotas }
 
 /// Barra de navegación inferior única, unificada y oficial del sistema Continental.
 /// Garantiza que los íconos, tipografía, estados activos e inactivos sean 100% idénticos
@@ -33,85 +33,79 @@ class AppBottomBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      top: false,
-      bottom: true,
-      child: SizedBox(
-        height: _totalHeight,
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            // Fondo blanco de la barra con esquinas superiores redondeadas.
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: Container(
-                height: _barHeight,
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(30),
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.08),
-                      blurRadius: 20,
-                      offset: const Offset(0, -6),
-                    ),
-                  ],
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+
+    return SizedBox(
+      height: _totalHeight + bottomInset,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          // Fondo blanco de la barra con esquinas superiores redondeadas.
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: Container(
+              height: _barHeight + bottomInset,
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(30),
                 ),
-              ),
-            ),
-
-            // Pestañas: Asistencias · Vueltas · Inicio (centro) · Sanciones · Cuotas.
-            Positioned.fill(
-              child: Row(
-                children: [
-                  // 1. Asistencias
-                  _buildBarItem(
-                    tab: AppBottomTab.asistencias,
-                    iconActive: Icons.groups_rounded,
-                    iconInactive: Icons.groups_outlined,
-                    label: 'Asistencias',
-                  ),
-
-                  // 2. Vueltas (Ruta continua unificada oficial)
-                  _buildBarItem(
-                    tab: AppBottomTab.vueltas,
-                    iconActive: Icons.route_rounded,
-                    iconInactive: Icons.route_outlined,
-                    label: 'Vueltas',
-                  ),
-
-                  // 3. Inicio (centro, con la bolita elevada)
-                  _buildBarItem(
-                    tab: AppBottomTab.inicio,
-                    iconActive: Icons.home_rounded,
-                    iconInactive: Icons.home_outlined,
-                    label: 'Inicio',
-                  ),
-
-                  // 4. Sanciones
-                  _buildBarItem(
-                    tab: AppBottomTab.sanciones,
-                    iconActive: Icons.gavel_rounded,
-                    iconInactive: Icons.gavel_rounded,
-                    label: 'Sanciones',
-                  ),
-
-                  // 5. Cuotas (Billetera oficial)
-                  _buildBarItem(
-                    tab: AppBottomTab.cuotas,
-                    iconActive: Icons.account_balance_wallet_rounded,
-                    iconInactive: Icons.account_balance_wallet_outlined,
-                    label: 'Cuotas',
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.08),
+                    blurRadius: 20,
+                    offset: const Offset(0, -6),
                   ),
                 ],
               ),
             ),
-          ],
-        ),
+          ),
+
+          // Pestañas: Inicio · Asistencias · Sanciones · Cuotas.
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 0,
+            bottom: bottomInset,
+            child: Row(
+              children: [
+                // 1. Inicio
+                _buildBarItem(
+                  tab: AppBottomTab.inicio,
+                  iconActive: Icons.home_rounded,
+                  iconInactive: Icons.home_outlined,
+                  label: 'Inicio',
+                ),
+
+                // 2. Asistencias
+                _buildBarItem(
+                  tab: AppBottomTab.asistencias,
+                  iconActive: Icons.groups_rounded,
+                  iconInactive: Icons.groups_outlined,
+                  label: 'Asistencias',
+                ),
+
+                // 3. Sanciones (incluye vueltas de castigo GPS)
+                _buildBarItem(
+                  tab: AppBottomTab.sanciones,
+                  iconActive: Icons.gavel_rounded,
+                  iconInactive: Icons.gavel_rounded,
+                  label: 'Sanciones',
+                ),
+
+                // 4. Cuotas (Billetera oficial)
+                _buildBarItem(
+                  tab: AppBottomTab.cuotas,
+                  iconActive: Icons.account_balance_wallet_rounded,
+                  iconInactive: Icons.account_balance_wallet_outlined,
+                  label: 'Cuotas',
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

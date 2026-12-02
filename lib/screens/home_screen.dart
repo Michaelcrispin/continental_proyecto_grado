@@ -3,12 +3,15 @@ import '../core/app_colors.dart';
 import '../core/permisos.dart';
 import '../models/usuario_model.dart';
 import '../services/database_helper.dart';
+import '../services/notificaciones_cuotas_service.dart';
+import '../services/recuperacion_password_service.dart';
 import '../services/sesion_service.dart';
+import '../services/supabase_sync_service.dart';
+import '../services/ubicacion_vivo_service.dart';
 import '../widgets/app_bottom_bar.dart';
+import '../widgets/overlay_notificacion_whatsapp.dart';
 
 import 'asistencia/asistencia_screen.dart';
-import 'asistencia/puntos_control_screen.dart';
-import 'vueltas_screen.dart';
 import 'sanciones_screen.dart';
 import 'cuotas/cuotas_screen.dart';
 import 'conductores/grupos_conductores_screen.dart';
@@ -18,6 +21,7 @@ import 'gps/ruta_oficial_screen.dart';
 import 'perfil_screen.dart';
 // DESACTIVADO: Panel Técnico oculto del menú y la pantalla principal.
 // import 'panel_tecnico_screen.dart';
+import 'solicitudes_password_screen.dart';
 import 'usuarios_screen.dart';
 import 'reuniones_screen.dart';
 
@@ -59,18 +63,41 @@ class _HomeScreenState extends State<HomeScreen> {
     'cuotas_pendientes_monto': 0,
     'cuotas_creadas': 0,
     'asistio_hoy': 0,
-    'vueltas_hoy': 0,
   };
-  int _vueltasHoy = 0;
 
   @override
   void initState() {
     super.initState();
+    SupabaseSyncService.instance.cambiosRemotosNotifier.addListener(
+      _onCambiosRemotos,
+    );
+    UbicacionVivoService.instance.vueltasActualizadasNotifier.addListener(
+      _onCambiosRemotos,
+    );
+    // Activar evaluación automática de las 6 notificaciones de Cuotas/Pasanaku/Reuniones
+    NotificacionesCuotasService.instance.iniciar();
     _cargarDatos();
   }
 
-  Future<void> _cargarDatos() async {
-    setState(() => _isLoading = true);
+  @override
+  void dispose() {
+    SupabaseSyncService.instance.cambiosRemotosNotifier.removeListener(
+      _onCambiosRemotos,
+    );
+    UbicacionVivoService.instance.vueltasActualizadasNotifier.removeListener(
+      _onCambiosRemotos,
+    );
+    super.dispose();
+  }
+
+  void _onCambiosRemotos() {
+    if (mounted) _cargarDatos(silencioso: true);
+  }
+
+  Future<void> _cargarDatos({bool silencioso = false}) async {
+    if (!silencioso) {
+      setState(() => _isLoading = true);
+    }
     try {
       final esConductor = SesionService.instance.esConductor;
       final idConductor = SesionService.instance.idConductor;
@@ -79,6 +106,9 @@ class _HomeScreenState extends State<HomeScreen> {
         final resumenCond = await DatabaseHelper.instance.resumenConductor(
           idConductor,
         );
+        NotificacionesCuotasService.instance.evaluarNotificaciones(
+          dispararPopupsNuevos: true,
+        );
         if (mounted) {
           setState(() {
             _resumen = resumenCond;
@@ -86,16 +116,14 @@ class _HomeScreenState extends State<HomeScreen> {
           });
         }
       } else {
-        final hoy = DateTime.now().toIso8601String().substring(0, 10);
         final resumenGlobal = await DatabaseHelper.instance.resumenHome();
-        final vueltas = await DatabaseHelper.instance.vueltasDetalle(
-          fecha: hoy,
+        NotificacionesCuotasService.instance.evaluarNotificaciones(
+          dispararPopupsNuevos: true,
         );
 
         if (mounted) {
           setState(() {
             _resumen = resumenGlobal;
-            _vueltasHoy = vueltas.length;
             _isLoading = false;
           });
         }
@@ -130,6 +158,8 @@ class _HomeScreenState extends State<HomeScreen> {
     switch (rol?.toLowerCase().trim()) {
       case 'superadmin':
         return 'SUPERADMIN';
+      case 'inspector':
+        return 'INSPECTOR';
       case 'admin':
         return 'ADMINISTRADOR';
       case 'supervisor':
@@ -154,10 +184,12 @@ class _HomeScreenState extends State<HomeScreen> {
     final esSupervisor = SesionService.instance.esSupervisor;
 
     return Scaffold(
+      extendBody: true,
       backgroundColor: const Color(0xFFF8FAFC),
       drawer: _buildDrawer(context, nombreUsuario, rol),
-      body: SingleChildScrollView(
-        physics: const BouncingScrollPhysics(),
+      body: OverlayNotificacionWhatsapp(
+        child: SingleChildScrollView(
+          physics: const ClampingScrollPhysics(),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -262,26 +294,107 @@ class _HomeScreenState extends State<HomeScreen> {
                           iconoSancion = Icons.check_circle_outline_rounded;
                         }
 
-                        final asistioHoy =
-                            ((_resumen['asistio_hoy'] as num?)?.toInt() ?? 0) >= 1;
+                        // Evaluar estado real de asistencia según marcación y hora actual del día
+                        final estadoAsist = _resumen['asistencia_estado_hoy']
+                            ?.toString()
+                            .toLowerCase()
+                            .trim();
+                        final horaLlegada = _resumen['asistencia_hora_hoy']
+                            ?.toString()
+                            .trim();
+                        final horarioInicioStr =
+                            _resumen['horario_inicio']?.toString() ?? '07:30';
+                        final toleranciaMin =
+                            (_resumen['horario_tolerancia_min'] as num?)
+                                ?.toInt() ??
+                            30;
+
+                        // Parsear hora de inicio (ej. '07:30') y límite de tolerancia (ej. '08:00')
+                        final partesHora = horarioInicioStr.split(':');
+                        final inicioH = partesHora.isNotEmpty
+                            ? (int.tryParse(partesHora[0]) ?? 7)
+                            : 7;
+                        final inicioM = partesHora.length > 1
+                            ? (int.tryParse(partesHora[1]) ?? 30)
+                            : 30;
+                        final inicioMin = inicioH * 60 + inicioM;
+                        final limiteMin = inicioMin + toleranciaMin;
+                        final limiteH = (limiteMin ~/ 60) % 24;
+                        final limiteM = limiteMin % 60;
+                        final inicioFmt =
+                            '${inicioH.toString().padLeft(2, '0')}:${inicioM.toString().padLeft(2, '0')} AM';
+                        final limiteFmt =
+                            '${limiteH.toString().padLeft(2, '0')}:${limiteM.toString().padLeft(2, '0')} AM';
+
+                        final ahora = DateTime.now();
+                        final ahoraMin = ahora.hour * 60 + ahora.minute;
+
+                        final String valorAsistencia;
+                        final String subtituloAsistencia;
+                        final String? horaAsistenciaLinea;
+                        final Color colorAsistencia;
+                        final IconData iconoAsistencia;
+
+                        if (estadoAsist == 'presente' ||
+                            estadoAsist == 'tiempo') {
+                          // Llegó a tiempo -> Cuadrado VERDE
+                          valorAsistencia = 'A TIEMPO';
+                          subtituloAsistencia = 'Llegaste puntual';
+                          horaAsistenciaLinea =
+                              (horaLlegada != null && horaLlegada.isNotEmpty)
+                                  ? horaLlegada
+                                  : null;
+                          colorAsistencia = const Color(0xFF059669);
+                          iconoAsistencia = Icons.check_circle_rounded;
+                        } else if (estadoAsist == 'tardanza') {
+                          // Llegó tarde -> Cuadrado AMARILLO / ÁMBAR con "ATRASO" en mayúsculas y hora separada abajo
+                          valorAsistencia = 'ATRASO';
+                          subtituloAsistencia = 'Llegaste tarde';
+                          horaAsistenciaLinea =
+                              (horaLlegada != null && horaLlegada.isNotEmpty)
+                                  ? horaLlegada
+                                  : null;
+                          colorAsistencia = const Color(0xFFD97706);
+                          iconoAsistencia = Icons.schedule_rounded;
+                        } else if (estadoAsist == 'falta' ||
+                            ahoraMin > limiteMin) {
+                          // No asistió (falta o ya pasó la hora límite 08:00 AM) -> Cuadrado ROJO
+                          valorAsistencia = 'NO ASISTIÓ';
+                          subtituloAsistencia = estadoAsist == 'falta'
+                              ? 'Falta registrada hoy'
+                              : 'No marcaste asistencia hoy';
+                          horaAsistenciaLinea = null;
+                          colorAsistencia = const Color(0xFFDC2626);
+                          iconoAsistencia = Icons.cancel_rounded;
+                        } else if (ahoraMin < inicioMin) {
+                          // Antes de las 07:30 AM -> Pendiente (aún no inicia horario)
+                          valorAsistencia = 'PENDIENTE';
+                          subtituloAsistencia = 'Inicia a las';
+                          horaAsistenciaLinea = inicioFmt;
+                          colorAsistencia = const Color(0xFF64748B);
+                          iconoAsistencia = Icons.hourglass_top_rounded;
+                        } else {
+                          // Entre 07:30 AM y 08:00 AM sin marcar aún -> Pendiente (en horario)
+                          valorAsistencia = 'PENDIENTE';
+                          subtituloAsistencia = 'Marca hasta las';
+                          horaAsistenciaLinea = limiteFmt;
+                          colorAsistencia = const Color(0xFF2563EB);
+                          iconoAsistencia = Icons.access_time_filled_rounded;
+                        }
 
                         return _buildHeroPairCards(
                           title1: 'Mi Asistencia',
-                          value1: asistioHoy
-                              ? 'Asistió'
-                              : 'Pendiente',
-                          subtitle1: asistioHoy
-                              ? 'Asistencia registrada hoy'
-                              : 'Marcación de hoy',
-                          icon1: Icons.how_to_reg_rounded,
-                          color1: asistioHoy
-                              ? AppColors.success
-                              : const Color(0xFFF59E0B),
+                          value1: valorAsistencia,
+                          subtitle1: subtituloAsistencia,
+                          extraLine1: horaAsistenciaLinea,
+                          icon1: iconoAsistencia,
+                          color1: colorAsistencia,
+                          resaltarTarjeta1: true,
                           onTap1: () {
                             Navigator.push(
                               context,
                               MaterialPageRoute(
-                                builder: (_) => const GpsEnVivoScreen(),
+                                builder: (_) => const AsistenciaScreen(),
                               ),
                             ).then((_) => _cargarDatos());
                           },
@@ -303,22 +416,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     const SizedBox(height: 12),
                     _buildStatCard(
-                      Icons.route_rounded,
-                      const Color(0xFF3B82F6),
-                      'Mis Vueltas',
-                      '${_resumen['vueltas_hoy'] ?? 0}',
-                      'Vueltas completadas hoy',
-                      onTap: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => const VueltasScreen(),
-                          ),
-                        ).then((_) => _cargarDatos());
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    _buildStatCard(
                       Icons.account_balance_wallet_rounded,
                       const Color(0xFF8B5CF6),
                       'Mis Cuotas',
@@ -334,7 +431,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       },
                     ),
                   ] else if (esSupervisor) ...[
-                    // Supervisor: Par de tarjetas destacadas
+                    // Supervisor: Par de tarjetas destacadas (Asistencias + Sanciones y vueltas)
                     _buildHeroPairCards(
                       title1: 'Asistencias',
                       value1:
@@ -350,28 +447,12 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                         ).then((_) => _cargarDatos());
                       },
-                      title2: 'Vueltas',
-                      value2: '$_vueltasHoy',
-                      subtitle2: 'Recorridos hoy',
-                      icon2: Icons.route_rounded,
-                      color2: const Color(0xFF3B82F6),
+                      title2: 'Sanciones',
+                      value2: '${_resumen['sanciones_pendientes'] ?? 0}',
+                      subtitle2: 'Pendientes hoy',
+                      icon2: Icons.gavel_rounded,
+                      color2: const Color(0xFFEF4444),
                       onTap2: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => const VueltasScreen(),
-                          ),
-                        ).then((_) => _cargarDatos());
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    _buildStatCard(
-                      Icons.warning_amber_rounded,
-                      const Color(0xFFEF4444),
-                      'Sanciones Pendientes',
-                      '${_resumen['sanciones_pendientes'] ?? 0}',
-                      'Sanciones registradas hoy',
-                      onTap: () {
                         Navigator.push(
                           context,
                           MaterialPageRoute(
@@ -397,7 +478,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       },
                     ),
                   ] else ...[
-                    // Admin / Superadmin: Par de tarjetas destacadas
+                    // Admin / Superadmin / Hacienda: Par de tarjetas destacadas (Asistencia + Sanciones)
                     _buildHeroPairCards(
                       title1: 'Asistencia',
                       value1:
@@ -413,28 +494,12 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                         ).then((_) => _cargarDatos());
                       },
-                      title2: 'Vueltas',
-                      value2: '$_vueltasHoy',
-                      subtitle2: 'Vueltas registradas',
-                      icon2: Icons.route_rounded,
-                      color2: const Color(0xFF3B82F6),
+                      title2: 'Sanciones',
+                      value2: '${_resumen['sanciones_pendientes'] ?? 0}',
+                      subtitle2: 'Vueltas de castigo hoy',
+                      icon2: Icons.gavel_rounded,
+                      color2: const Color(0xFFEF4444),
                       onTap2: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => const VueltasScreen(),
-                          ),
-                        ).then((_) => _cargarDatos());
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    _buildStatCard(
-                      Icons.warning_amber_rounded,
-                      const Color(0xFFEF4444),
-                      'Sanciones',
-                      '${_resumen['sanciones_pendientes'] ?? 0}',
-                      'Sanciones pendientes de cobro',
-                      onTap: () {
                         Navigator.push(
                           context,
                           MaterialPageRoute(
@@ -464,29 +529,34 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
 
-            const SizedBox(height: 10),
+            // Ocultar la sección "Accesos directos" para el rol conductor
+            // (ya dispone de las tarjetas de resumen y la barra de navegación inferior)
+            if (!esConductor) ...[
+              const SizedBox(height: 10),
 
-            // Título de la sección de accesos directos
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 20),
-              child: Text(
-                'Accesos directos',
-                style: TextStyle(
-                  color: Color(0xFF1E293B),
-                  fontSize: 17,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: -0.3,
+              // Título de la sección de accesos directos
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 20),
+                child: Text(
+                  'Accesos directos',
+                  style: TextStyle(
+                    color: Color(0xFF1E293B),
+                    fontSize: 17,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: -0.3,
+                  ),
                 ),
               ),
-            ),
 
-            const SizedBox(height: 12),
+              const SizedBox(height: 12),
 
-            // 3. Cuadrícula de módulos (3 botones por fila)
-            _buildGridModulos(context, rol, esConductor),
+              // 3. Cuadrícula de módulos (3 botones por fila)
+              _buildGridModulos(context, rol, esConductor),
+            ],
 
-            const SizedBox(height: 24),
+            const SizedBox(height: 120),
           ],
+        ),
         ),
       ),
       bottomNavigationBar: AppBottomBar(
@@ -498,11 +568,6 @@ class _HomeScreenState extends State<HomeScreen> {
             Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const AsistenciaScreen()),
-            ).then((_) => _cargarDatos());
-          } else if (tab == AppBottomTab.vueltas) {
-            Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const VueltasScreen()),
             ).then((_) => _cargarDatos());
           } else if (tab == AppBottomTab.cuotas) {
             Navigator.push(
@@ -568,15 +633,57 @@ class _HomeScreenState extends State<HomeScreen> {
                   onPressed: _cargarDatos,
                 ),
                 const SizedBox(width: 6),
-                IconButton(
-                  icon: const Icon(
-                    Icons.notifications_none_rounded,
-                    color: Colors.white,
-                    size: 24,
-                  ),
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(),
-                  onPressed: () {},
+                // Campanita de notificaciones con contador rojo en vivo
+                ValueListenableBuilder<int>(
+                  valueListenable:
+                      NotificacionesCuotasService.instance.noLeidasNotifier,
+                  builder: (_, noLeidas, _) {
+                    return Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        IconButton(
+                          icon: Icon(
+                            noLeidas > 0
+                                ? Icons.notifications_active_rounded
+                                : Icons.notifications_none_rounded,
+                            color: Colors.white,
+                            size: 24,
+                          ),
+                          tooltip: 'Notificaciones',
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(),
+                          onPressed: () => _mostrarBandejaNotificaciones(context),
+                        ),
+                        if (noLeidas > 0)
+                          Positioned(
+                            right: -3,
+                            top: -3,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFEF4444),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: _kVerdeOscuro,
+                                  width: 1.5,
+                                ),
+                              ),
+                              child: Text(
+                                noLeidas > 9 ? '9+' : '$noLeidas',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
                 ),
               ],
             ),
@@ -844,33 +951,34 @@ class _HomeScreenState extends State<HomeScreen> {
 
     // 1. Asistencia - Coral cálido (como en la Imagen 1)
     if (Permisos.puedeVer(rol, Permisos.moduloAsistencia)) {
+      String? badgeAsist;
+      if (esConductor) {
+        final estA = _resumen['asistencia_estado_hoy']
+            ?.toString()
+            .toLowerCase()
+            .trim();
+        if (estA == 'presente' || estA == 'tiempo') {
+          badgeAsist = 'OK';
+        } else if (estA == 'tardanza') {
+          badgeAsist = 'TARDE';
+        } else if (estA == 'falta') {
+          badgeAsist = 'FALTA';
+        }
+      } else {
+        badgeAsist = '${_resumen['asistencias_hoy'] ?? 0}';
+      }
       list.add(
         _ModuloItem(
           titulo: esConductor ? 'Mi Asistencia' : 'Asistencia',
           icono: Icons.how_to_reg_rounded,
           destino: const AsistenciaScreen(),
           color: const Color(0xFFFF7A59),
-          badge: esConductor
-              ? (_resumen['asistio_hoy'] == 1 ? 'OK' : null)
-              : '${_resumen['asistencias_hoy'] ?? 0}',
+          badge: badgeAsist,
         ),
       );
     }
 
-    // 2. Vueltas - Azul vibrante
-    if (Permisos.puedeVer(rol, Permisos.moduloVueltas)) {
-      list.add(
-        _ModuloItem(
-          titulo: esConductor ? 'Mis Vueltas' : 'Vueltas',
-          icono: Icons.route_rounded,
-          destino: const VueltasScreen(),
-          color: const Color(0xFF3B82F6),
-          badge: '$_vueltasHoy',
-        ),
-      );
-    }
-
-    // 3. Ruta Oficial (Fija Geo Tracker) - Verde Corporativo
+    // 2. Ruta Oficial (Fija Geo Tracker) - Verde Corporativo
     list.add(
       const _ModuloItem(
         titulo: 'Ruta',
@@ -914,18 +1022,6 @@ class _HomeScreenState extends State<HomeScreen> {
           icono: Icons.gps_fixed_rounded,
           destino: GpsEnVivoScreen(),
           color: Color(0xFF0D9488),
-        ),
-      );
-    }
-
-    // 6. Puntos A y B - Ámbar / Naranja dorado
-    if (Permisos.puedeVer(rol, Permisos.moduloPuntosParada)) {
-      list.add(
-        const _ModuloItem(
-          titulo: 'Puntos A y B',
-          icono: Icons.edit_location_alt_rounded,
-          destino: PuntosControlScreen(),
-          color: Color(0xFFF59E0B),
         ),
       );
     }
@@ -1045,18 +1141,19 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
 
-          const SizedBox(width: 12),
-
-          // Métrica / Valor numérico grande y destacado
-          Text(
-            value,
-            style: TextStyle(
-              color: iconColor,
-              fontSize: 22,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.5,
+          // Solo mostrar valor a la derecha cuando no esté vacío (ej. solo cuando tardó)
+          if (value.isNotEmpty) ...[
+            const SizedBox(width: 12),
+            Text(
+              value,
+              style: TextStyle(
+                color: iconColor,
+                fontSize: value.length > 8 ? 16.5 : 22,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.5,
+              ),
             ),
-          ),
+          ],
           if (onTap != null) ...[
             const SizedBox(width: 6),
             const Icon(
@@ -1079,15 +1176,19 @@ class _HomeScreenState extends State<HomeScreen> {
     required String title1,
     required String value1,
     required String subtitle1,
+    String? extraLine1,
     required IconData icon1,
     required Color color1,
     required VoidCallback onTap1,
+    bool resaltarTarjeta1 = false,
     required String title2,
     required String value2,
     required String subtitle2,
+    String? extraLine2,
     required IconData icon2,
     required Color color2,
     required VoidCallback onTap2,
+    bool resaltarTarjeta2 = false,
   }) {
     return Row(
       children: [
@@ -1096,9 +1197,11 @@ class _HomeScreenState extends State<HomeScreen> {
             title: title1,
             value: value1,
             subtitle: subtitle1,
+            extraLine: extraLine1,
             icon: icon1,
             color: color1,
             onTap: onTap1,
+            resaltarTarjeta: resaltarTarjeta1,
           ),
         ),
         const SizedBox(width: 14),
@@ -1107,9 +1210,11 @@ class _HomeScreenState extends State<HomeScreen> {
             title: title2,
             value: value2,
             subtitle: subtitle2,
+            extraLine: extraLine2,
             icon: icon2,
             color: color2,
             onTap: onTap2,
+            resaltarTarjeta: resaltarTarjeta2,
           ),
         ),
       ],
@@ -1120,21 +1225,31 @@ class _HomeScreenState extends State<HomeScreen> {
     required String title,
     required String value,
     required String subtitle,
+    String? extraLine,
     required IconData icon,
     required Color color,
     required VoidCallback onTap,
+    bool resaltarTarjeta = false,
   }) {
     return GestureDetector(
       onTap: onTap,
       child: Container(
         height: 154,
         decoration: BoxDecoration(
-          color: Colors.white,
+          // Cuando resaltarTarjeta está activo (ej. Mi Asistencia), todo el cuadrado se tiñe del color de estado
+          color: resaltarTarjeta ? color.withValues(alpha: 0.10) : Colors.white,
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: const Color(0xFFF1F5F9), width: 1.2),
+          border: Border.all(
+            color: resaltarTarjeta
+                ? color.withValues(alpha: 0.55)
+                : const Color(0xFFF1F5F9),
+            width: resaltarTarjeta ? 1.6 : 1.2,
+          ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withOpacity(0.04),
+              color: resaltarTarjeta
+                  ? color.withValues(alpha: 0.10)
+                  : Colors.black.withValues(alpha: 0.04),
               blurRadius: 10,
               offset: const Offset(0, 3),
             ),
@@ -1143,24 +1258,26 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Banner superior con color suave (estilo Washer Service de referencia)
+            // Banner superior con color suave (más intenso cuando la tarjeta representa semáforo de estado)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               decoration: BoxDecoration(
-                color: color.withOpacity(0.12),
+                color: color.withValues(alpha: resaltarTarjeta ? 0.20 : 0.12),
                 borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(19),
+                  top: Radius.circular(18),
                 ),
               ),
               child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Icon(icon, color: color, size: 18),
                   const SizedBox(width: 6),
-                  Expanded(
+                  Flexible(
                     child: Text(
                       title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
                       style: TextStyle(
                         color: color,
                         fontSize: 12.5,
@@ -1173,20 +1290,24 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             Expanded(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  // Centrado horizontal y vertical para que el cuadrado se vea limpio y simétrico
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     FittedBox(
                       fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerLeft,
+                      alignment: Alignment.center,
                       child: Text(
                         value,
-                        style: const TextStyle(
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
                           fontSize: 22,
                           fontWeight: FontWeight.w900,
-                          color: Color(0xFF1E293B),
+                          color: resaltarTarjeta
+                              ? color
+                              : const Color(0xFF1E293B),
                           letterSpacing: -0.5,
                         ),
                       ),
@@ -1194,14 +1315,32 @@ class _HomeScreenState extends State<HomeScreen> {
                     const SizedBox(height: 4),
                     Text(
                       subtitle,
-                      maxLines: 2,
+                      maxLines: extraLine != null ? 1 : 2,
                       overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
                       style: const TextStyle(
                         fontSize: 12,
                         color: Color(0xFF64748B),
                         fontWeight: FontWeight.w500,
                       ),
                     ),
+                    // Línea separada inferior para mostrar la hora con claridad (ej. 08:30 AM)
+                    if (extraLine != null && extraLine.isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      Text(
+                        extraLine,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          color: resaltarTarjeta
+                              ? color
+                              : const Color(0xFF334155),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1365,8 +1504,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 // DESACTIVADO: el Panel Técnico ya no cuenta para mostrar la sección.
                 if (Permisos.puedeVer(rol, Permisos.moduloUsuarios) ||
                     Permisos.puedeVer(rol, Permisos.moduloConductores) ||
-                    Permisos.puedeVer(rol, Permisos.moduloInformes) ||
-                    Permisos.puedeVer(rol, Permisos.moduloPuntosParada)) ...[
+                    Permisos.puedeVer(rol, Permisos.moduloInformes)) ...[
                   _buildDrawerSectionHeader('ADMINISTRACIÓN'),
                   if (Permisos.puedeVer(rol, Permisos.moduloUsuarios))
                     _buildDrawerItem(
@@ -1374,6 +1512,27 @@ class _HomeScreenState extends State<HomeScreen> {
                       title: 'Directorio',
                       onTap: () =>
                           _navegarDesdeDrawer(context, const UsuariosScreen()),
+                    ),
+                  if (RecuperacionPasswordService.puedeGestionarSolicitudes(
+                    rol,
+                  ))
+                    ValueListenableBuilder<List<AvisoCuotaItem>>(
+                      valueListenable:
+                          NotificacionesCuotasService.instance.avisosNotifier,
+                      builder: (_, avisos, _) {
+                        final cantPend = avisos
+                            .where((a) => a.tipo == 'solicitud_password')
+                            .length;
+                        return _buildDrawerItem(
+                          icon: Icons.lock_reset_rounded,
+                          title: 'Solicitudes',
+                          badgeCount: cantPend,
+                          onTap: () => _navegarDesdeDrawer(
+                            context,
+                            const SolicitudesPasswordScreen(),
+                          ),
+                        );
+                      },
                     ),
                   if (Permisos.puedeVer(rol, Permisos.moduloConductores))
                     _buildDrawerItem(
@@ -1390,15 +1549,6 @@ class _HomeScreenState extends State<HomeScreen> {
                       title: 'Informes y Estadísticas',
                       onTap: () =>
                           _navegarDesdeDrawer(context, const InformesScreen()),
-                    ),
-                  if (Permisos.puedeVer(rol, Permisos.moduloPuntosParada))
-                    _buildDrawerItem(
-                      icon: Icons.verified_user_outlined,
-                      title: 'Puntos de Parada (A y B)',
-                      onTap: () => _navegarDesdeDrawer(
-                        context,
-                        const PuntosControlScreen(),
-                      ),
                     ),
                   // DESACTIVADO: acceso al Panel Técnico desde el menú lateral.
                   // if (Permisos.puedeVer(rol, Permisos.moduloPanelTecnico))
@@ -1507,6 +1657,8 @@ class _HomeScreenState extends State<HomeScreen> {
     switch (rol?.toLowerCase().trim()) {
       case 'superadmin':
         return 'Super Administrador';
+      case 'inspector':
+        return 'Inspector';
       case 'admin':
         return 'Administrador';
       case 'supervisor':
@@ -1526,6 +1678,262 @@ class _HomeScreenState extends State<HomeScreen> {
       context,
       MaterialPageRoute(builder: (_) => screen),
     ).then((_) => _cargarDatos());
+  }
+
+  /// Abre la bandeja de las 6 notificaciones de Cuotas / Pasanaku / Reuniones (sin paréntesis)
+  /// y permite enviar a la barra superior de Android o navegar directo al módulo.
+  void _mostrarBandejaNotificaciones(BuildContext context) {
+    NotificacionesCuotasService.instance.evaluarNotificaciones(
+      dispararPopupsNuevos: false,
+    );
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return Container(
+          height: MediaQuery.of(ctx).size.height * 0.78,
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+          ),
+          child: Column(
+            children: [
+              const SizedBox(height: 10),
+              Container(
+                width: 44,
+                height: 4.5,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFCBD5E1),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 12, 12, 8),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE6F4F0),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(
+                        Icons.notifications_active_rounded,
+                        color: _kVerdeOscuro,
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Notificaciones de Cuotas',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w900,
+                              color: Color(0xFF1E293B),
+                            ),
+                          ),
+                          Text(
+                            'Cuotas · Pagos · Reuniones · Pasanaku',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: Color(0xFF64748B),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () {
+                        NotificacionesCuotasService.instance
+                            .marcarTodasComoLeidas();
+                      },
+                      child: const Text(
+                        'Leer todo',
+                        style: TextStyle(
+                          color: _kVerdeOscuro,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: Color(0xFF64748B),
+                      ),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1, color: Color(0xFFF1F5F9)),
+              Expanded(
+                child: ValueListenableBuilder<List<AvisoCuotaItem>>(
+                  valueListenable:
+                      NotificacionesCuotasService.instance.avisosNotifier,
+                  builder: (_, avisos, _) {
+                    if (avisos.isEmpty) {
+                      return const Center(
+                        child: Padding(
+                          padding: EdgeInsets.all(28),
+                          child: Text(
+                            'No tienes notificaciones pendientes por ahora.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: Color(0xFF64748B),
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      );
+                    }
+                    return ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+                      itemCount: avisos.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 10),
+                      itemBuilder: (_, idx) {
+                        final a = avisos[idx];
+                        IconData icono;
+                        Color colorIcono;
+                        switch (a.tipo) {
+                          case 'pago':
+                            icono = Icons.verified_rounded;
+                            colorIcono = const Color(0xFF059669);
+                            break;
+                          case 'reunion':
+                            icono = Icons.groups_rounded;
+                            colorIcono = const Color(0xFF2563EB);
+                            break;
+                          case 'multa':
+                            icono = Icons.warning_amber_rounded;
+                            colorIcono = const Color(0xFFDC2626);
+                            break;
+                          case 'pasanaco_turno':
+                          case 'pasanaco_100':
+                            icono = Icons.redeem_rounded;
+                            colorIcono = const Color(0xFFD97706);
+                            break;
+                          case 'cuota_hoy':
+                            icono = Icons.event_available_rounded;
+                            colorIcono = const Color(0xFFD97706);
+                            break;
+                          case 'solicitud_password':
+                            icono = Icons.lock_reset_rounded;
+                            colorIcono = _kVerdeOscuro;
+                            break;
+                          default:
+                            icono = Icons.account_balance_wallet_rounded;
+                            colorIcono = _kVerdeOscuro;
+                        }
+
+                        return InkWell(
+                          borderRadius: BorderRadius.circular(16),
+                          onTap: () {
+                            NotificacionesCuotasService.instance
+                                .marcarComoLeida(a.id);
+                            Navigator.pop(ctx);
+                            Widget destino;
+                            if (a.tipo == 'reunion') {
+                              destino = const ReunionesScreen();
+                            } else if (a.tipo == 'solicitud_password') {
+                              destino = const SolicitudesPasswordScreen();
+                            } else {
+                              destino = const CuotasScreen();
+                            }
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(builder: (_) => destino),
+                            ).then((_) => _cargarDatos());
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: a.leida
+                                  ? Colors.white
+                                  : const Color(0xFFF0FDF4),
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: a.leida
+                                    ? const Color(0xFFE2E8F0)
+                                    : const Color(0xFF86EFAC),
+                                width: a.leida ? 1.0 : 1.4,
+                              ),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Container(
+                                  width: 40,
+                                  height: 40,
+                                  decoration: BoxDecoration(
+                                    color: colorIcono.withValues(alpha: 0.12),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Icon(icono, color: colorIcono, size: 21),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              a.titulo,
+                                              style: const TextStyle(
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w800,
+                                                color: Color(0xFF1E293B),
+                                              ),
+                                            ),
+                                          ),
+                                          if (!a.leida)
+                                            Container(
+                                              width: 8,
+                                              height: 8,
+                                              decoration: const BoxDecoration(
+                                                color: Color(0xFF10B981),
+                                                shape: BoxShape.circle,
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        a.cuerpo,
+                                        style: const TextStyle(
+                                          fontSize: 12.5,
+                                          color: Color(0xFF475569),
+                                          fontWeight: FontWeight.w600,
+                                          height: 1.35,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
   }
 
   Widget _buildDrawerSectionHeader(String title) {
@@ -1550,6 +1958,7 @@ class _HomeScreenState extends State<HomeScreen> {
     Color? colorIcono,
     Color? colorTexto,
     bool isSelected = false,
+    int badgeCount = 0,
   }) {
     const verdeCorporativo = Color(0xFF02634C);
     final iconColor = isSelected
@@ -1589,6 +1998,27 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                 ),
+                if (badgeCount > 0) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: verdeCorporativo,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      badgeCount > 9 ? '9+' : '$badgeCount',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
                 Icon(
                   Icons.chevron_right_rounded,
                   color: isSelected

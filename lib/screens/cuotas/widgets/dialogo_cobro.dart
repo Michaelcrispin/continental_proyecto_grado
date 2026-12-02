@@ -65,13 +65,19 @@ class DialogoCobro extends StatefulWidget {
             conductor['conductor_nombre']?.toString() ?? 'Conductor',
         conductorCi: conductor['conductor_ci']?.toString() ?? '',
         cuotaNombre: cuotaNombre,
+        desgloseEfectivo:
+            (mapaCobro['desglose_efectivo'] as num?)?.toDouble() ?? 0.0,
+        desgloseQr: (mapaCobro['desglose_qr'] as num?)?.toDouble() ?? 0.0,
+        saldoRestante:
+            (mapaCobro['saldo_restante'] as num?)?.toDouble() ?? 0.0,
       );
       return true;
     }
     return false;
   }
 
-  /// Modal de confirmación de "Cobro Realizado" elegante, amplio y moderno
+  /// Modal de confirmación de "Cobro Realizado" elegante, amplio y moderno.
+  /// Si la cuota se completó con pagos mixtos (Efectivo + QR), muestra ambos montos y su suma.
   static Future<void> mostrarExito(
     BuildContext context, {
     required double monto,
@@ -79,7 +85,13 @@ class DialogoCobro extends StatefulWidget {
     required String conductorNombre,
     required String conductorCi,
     required String cuotaNombre,
+    double desgloseEfectivo = 0.0,
+    double desgloseQr = 0.0,
+    double saldoRestante = 0.0,
   }) {
+    final esPagoMixto = desgloseEfectivo > 0.001 && desgloseQr > 0.001;
+    final sumaMixta = desgloseEfectivo + desgloseQr;
+    final cuotaCompletada = saldoRestante <= 0.01;
     return showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -161,9 +173,11 @@ class DialogoCobro extends StatefulWidget {
                   ),
                   child: Column(
                     children: [
-                      const Text(
-                        'MONTO COBRADO',
-                        style: TextStyle(
+                      Text(
+                        (esPagoMixto && cuotaCompletada)
+                            ? 'TOTAL PAGADO (EFECTIVO + QR)'
+                            : 'MONTO COBRADO',
+                        style: const TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.bold,
                           color: Color(0xFF15803D),
@@ -172,7 +186,9 @@ class DialogoCobro extends StatefulWidget {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        formatearBs(monto),
+                        formatearBs(
+                          (esPagoMixto && cuotaCompletada) ? sumaMixta : monto,
+                        ),
                         style: const TextStyle(
                           fontSize: 28,
                           fontWeight: FontWeight.w900,
@@ -280,17 +296,88 @@ class DialogoCobro extends StatefulWidget {
                           ),
                           const Spacer(),
                           Text(
-                            metodo == 'qr' ? 'Pago con QR' : 'Efectivo',
+                            esPagoMixto
+                                ? 'Mixto (Efectivo + QR)'
+                                : (metodo == 'qr' ? 'Pago con QR' : 'Efectivo'),
                             style: TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.bold,
-                              color: metodo == 'qr'
-                                  ? const Color(0xFF2563EB)
-                                  : const Color(0xFF059669),
+                              color: esPagoMixto
+                                  ? const Color(0xFF02634C)
+                                  : (metodo == 'qr'
+                                      ? const Color(0xFF2563EB)
+                                      : const Color(0xFF059669)),
                             ),
                           ),
                         ],
                       ),
+                      // Si hubo pago mixto (Efectivo + QR), mostramos el desglose y la suma
+                      if (esPagoMixto) ...[
+                        const Divider(height: 14, color: Color(0xFFEEF2F6)),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text(
+                              'Pagado en Efectivo:',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Color(0xFF64748B),
+                              ),
+                            ),
+                            Text(
+                              formatearBs(desgloseEfectivo),
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFF059669),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text(
+                              'Pagado por QR:',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Color(0xFF64748B),
+                              ),
+                            ),
+                            Text(
+                              formatearBs(desgloseQr),
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFF2563EB),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text(
+                              'Suma Total Pagada:',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFF0F2B5B),
+                              ),
+                            ),
+                            Text(
+                              formatearBs(sumaMixta),
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w900,
+                                color: Color(0xFF02634C),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -409,7 +496,7 @@ class _DialogoCobroState extends State<DialogoCobro> {
 
     try {
       final idUsuario = SesionService.instance.idUsuario ?? 'admin';
-      await EconomiaRepo.instance.cobrarAConductor(
+      final resCobro = await EconomiaRepo.instance.cobrarAConductor(
         idConductor: widget.conductor['id_conductor'].toString(),
         idTipoCuota: widget.idTipoCuota,
         montoACobrar: monto,
@@ -419,7 +506,14 @@ class _DialogoCobroState extends State<DialogoCobro> {
       );
 
       if (!mounted) return;
-      Navigator.pop(context, {'monto': monto, 'metodo': _metodo});
+      // Pasamos también el desglose Efectivo + QR al modal de confirmación
+      Navigator.pop(context, {
+        'monto': monto,
+        'metodo': _metodo,
+        'desglose_efectivo': resCobro['desglose_efectivo'] ?? 0.0,
+        'desglose_qr': resCobro['desglose_qr'] ?? 0.0,
+        'saldo_restante': resCobro['saldo_restante'] ?? 0.0,
+      });
     } catch (e) {
       if (mounted) {
         setState(() => _procesando = false);

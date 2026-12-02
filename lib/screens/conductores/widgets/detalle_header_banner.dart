@@ -156,7 +156,7 @@ class DetalleHeaderBanner extends StatelessWidget {
                               decoration: BoxDecoration(
                                 color: esActivo
                                     ? const Color(0xFF10B981)
-                                    : const Color(0xFFEF4444),
+                                    : const Color(0xFF64748B),
                                 borderRadius: BorderRadius.circular(12),
                               ),
                               child: Text(

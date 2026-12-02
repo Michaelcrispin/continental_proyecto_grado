@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../core/permisos.dart';
+import '../domain/reglas_asistencia.dart';
+import '../domain/ruta_continental.dart';
 import '../services/database_helper.dart';
 import '../services/sesion_service.dart';
+import '../services/supabase_sync_service.dart';
+import '../services/ubicacion_vivo_service.dart';
 import '../widgets/avatar_conductor.dart';
 import '../widgets/informe_sanciones_whatsapp_dialog.dart';
 import '../widgets/vuelta_castigo_sheet.dart';
@@ -11,15 +15,14 @@ import 'cuotas/widgets/dialogo_informe_whatsapp.dart';
 import '../widgets/app_bottom_bar.dart';
 import 'asistencia/asistencia_screen.dart';
 import 'cuotas/cuotas_screen.dart';
+import 'gps/ruta_oficial_screen.dart';
 import 'home_screen.dart';
-import 'vueltas_screen.dart';
 
 // ---------- Paleta Corporativa Sindicato Continental ----------
 const _kVerdeContinental = Color(0xFF02634C);
 const _kVerdeClaro = Color(0xFFE6F4F0);
 const _kVerdeActivo = Color(0xFF10B981);
 const _kAmbar = Color(0xFFD97706);
-const _kAmbarClaro = Color(0xFFFEF3C7);
 const _kRojo = Color(0xFFEF4444);
 const _kSlate = Color(0xFF64748B);
 const _kTexto = Color(0xFF0F172A);
@@ -42,7 +45,11 @@ class SancionesScreen extends StatefulWidget {
 
 class _SancionesScreenState extends State<SancionesScreen> {
   List<Map<String, dynamic>> _sanciones = [];
-  String _filtro = 'todas'; // 'todas' | 'en_curso' | 'cumplidas'
+  List<Map<String, dynamic>> _ausentes = [];
+  String _filtro = 'todas'; // 'todas' | 'pendientes' | 'cumplidas'
+  // Fecha activa en Control de Sanciones: inicia siempre en HOY para que cada día
+  // muestre únicamente sus propias sanciones sin mezclar días anteriores.
+  DateTime _fechaSeleccionada = DateTime.now();
   String? _horaLimite;
   String? _error;
   bool _cargando = true;
@@ -56,14 +63,110 @@ class _SancionesScreenState extends State<SancionesScreen> {
       SesionService.instance.rol,
       Permisos.moduloSanciones,
     );
+    SupabaseSyncService.instance.cambiosRemotosNotifier.addListener(
+      _onCambiosRemotos,
+    );
+    UbicacionVivoService.instance.vueltasActualizadasNotifier.addListener(
+      _onCambiosRemotos,
+    );
     _cargar();
+    // Traer actualizaciones recientes de Supabase sin bloquear la carga inicial
+    SupabaseSyncService.instance
+        .sincronizarAhora(forzarPull: true)
+        .then((_) {
+      if (mounted) _cargar(silencioso: true);
+    }).catchError((_) {});
+  }
+
+  @override
+  void dispose() {
+    SupabaseSyncService.instance.cambiosRemotosNotifier.removeListener(
+      _onCambiosRemotos,
+    );
+    UbicacionVivoService.instance.vueltasActualizadasNotifier.removeListener(
+      _onCambiosRemotos,
+    );
+    super.dispose();
+  }
+
+  void _onCambiosRemotos() {
+    if (mounted) _cargar(silencioso: true);
+  }
+
+  String get _fechaSeleccionadaIso {
+    final y = _fechaSeleccionada.year.toString().padLeft(4, '0');
+    final m = _fechaSeleccionada.month.toString().padLeft(2, '0');
+    final d = _fechaSeleccionada.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  bool get _esHoy {
+    final ahora = DateTime.now();
+    return _fechaSeleccionada.year == ahora.year &&
+        _fechaSeleccionada.month == ahora.month &&
+        _fechaSeleccionada.day == ahora.day;
+  }
+
+  String _etiquetaFechaSeleccionada() {
+    const meses = [
+      'Ene',
+      'Feb',
+      'Mar',
+      'Abr',
+      'May',
+      'Jun',
+      'Jul',
+      'Ago',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dic',
+    ];
+    final d = _fechaSeleccionada.day.toString().padLeft(2, '0');
+    final mes = meses[_fechaSeleccionada.month - 1];
+    final y = _fechaSeleccionada.year;
+    return _esHoy ? 'Hoy, $d $mes $y' : '$d $mes $y';
+  }
+
+  void _cambiarDia(int delta) {
+    final nueva = _fechaSeleccionada.add(Duration(days: delta));
+    final ahora = DateTime.now();
+    final hoySoloDia = DateTime(ahora.year, ahora.month, ahora.day);
+    final nuevaSoloDia = DateTime(nueva.year, nueva.month, nueva.day);
+    if (nuevaSoloDia.isAfter(hoySoloDia)) return;
+    setState(() => _fechaSeleccionada = nuevaSoloDia);
+    _cargar();
+  }
+
+  Future<void> _elegirFechaCalendario() async {
+    final ahora = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _fechaSeleccionada,
+      firstDate: DateTime(2024, 1, 1),
+      lastDate: DateTime(ahora.year, ahora.month, ahora.day),
+      builder: (ctx, child) => Theme(
+        data: Theme.of(ctx).copyWith(
+          colorScheme: const ColorScheme.light(
+            primary: _kVerdeContinental,
+            onPrimary: Colors.white,
+            onSurface: _kTexto,
+          ),
+        ),
+        child: child ?? const SizedBox(),
+      ),
+    );
+    if (picked != null) {
+      setState(() => _fechaSeleccionada = picked);
+      _cargar();
+    }
   }
 
   // ---------------------------------------------------------------------------
   // Datos
   // ---------------------------------------------------------------------------
-  Future<void> _cargar() async {
-    if (mounted) {
+  Future<void> _cargar({bool silencioso = false}) async {
+    if (mounted && !silencioso) {
       setState(() {
         _cargando = true;
         _error = null;
@@ -72,9 +175,11 @@ class _SancionesScreenState extends State<SancionesScreen> {
 
     try {
       final sesion = SesionService.instance;
-      final idPropio = sesion.esConductor ? sesion.idConductor : null;
+      // Conductor y Secretario de Hacienda (tesorero) ven únicamente sus propias sanciones
+      final esVistaConductor = sesion.usaVistaConductorOperativa;
+      final idPropio = esVistaConductor ? sesion.idConductor : null;
 
-      if (sesion.esConductor && (idPropio == null || idPropio.isEmpty)) {
+      if (esVistaConductor && (idPropio == null || idPropio.isEmpty)) {
         if (!mounted) return;
         setState(() {
           _sanciones = [];
@@ -85,14 +190,47 @@ class _SancionesScreenState extends State<SancionesScreen> {
       }
 
       await DatabaseHelper.instance.sincronizarHorariosSanciones();
+      // Solo cargamos las sanciones correspondientes a la fecha seleccionada (por defecto HOY)
       final lista = await DatabaseHelper.instance.sancionesDetalle(
         idConductor: idPropio,
+        fecha: _fechaSeleccionadaIso,
       );
       final horario = await DatabaseHelper.instance.obtenerHorarioActivo();
+
+      // Calcular conductores activos que NO vinieron en la fecha seleccionada (para informe WhatsApp)
+      List<Map<String, dynamic>> ausentesDia = const [];
+      if (!esVistaConductor) {
+        try {
+          final todos = await DatabaseHelper.instance.conductoresConAuto();
+          final asistenciasDia = await DatabaseHelper.instance
+              .asistenciasDetalle(fecha: _fechaSeleccionadaIso);
+          final idsAsistieron = <String>{};
+          for (final a in asistenciasDia) {
+            final est = a['estado']?.toString().toLowerCase() ?? '';
+            final idC = a['id_conductor']?.toString() ?? '';
+            if (idC.isNotEmpty && est != 'falta') {
+              idsAsistieron.add(idC);
+            }
+          }
+          for (final s in lista) {
+            final idC = s['id_conductor']?.toString() ?? '';
+            if (idC.isNotEmpty) idsAsistieron.add(idC);
+          }
+          ausentesDia = todos.where((c) {
+            final idC = c['id_conductor']?.toString() ?? '';
+            return idC.isNotEmpty && !idsAsistieron.contains(idC);
+          }).toList()
+            ..sort(
+              (a, b) => (a['nombre']?.toString() ?? '')
+                  .compareTo(b['nombre']?.toString() ?? ''),
+            );
+        } catch (_) {}
+      }
 
       if (!mounted) return;
       setState(() {
         _sanciones = lista;
+        _ausentes = ausentesDia;
         _horaLimite = horario == null ? null : _formatearLimite(horario);
         _cargando = false;
         _error = null;
@@ -129,7 +267,7 @@ class _SancionesScreenState extends State<SancionesScreen> {
 
   List<Map<String, dynamic>> get _filtradas {
     switch (_filtro) {
-      case 'en_curso':
+      case 'pendientes':
         return _sanciones.where((s) => !_esCumplida(s)).toList();
       case 'cumplidas':
         return _sanciones.where(_esCumplida).toList();
@@ -147,8 +285,15 @@ class _SancionesScreenState extends State<SancionesScreen> {
     }
   }
 
-  int get _enCurso => _sanciones.where((s) => !_esCumplida(s)).length;
   int get _cumplidas => _sanciones.where(_esCumplida).length;
+  int get _pendientes => _sanciones.length - _cumplidas;
+
+  Future<void> _refrescarConNube() async {
+    try {
+      await SupabaseSyncService.instance.sincronizarAhora(forzarPull: true);
+    } catch (_) {}
+    await _cargar(silencioso: _sanciones.isNotEmpty);
+  }
 
   Future<void> _registrarVuelta(Map<String, dynamic> sancion) async {
     if (_registrando || !_puedeEditar) return;
@@ -212,7 +357,8 @@ class _SancionesScreenState extends State<SancionesScreen> {
       final actualizada = await DatabaseHelper.instance.registrarVueltaSancion(
         sancion['id_sancion'].toString(),
       );
-      await _cargar();
+      // Recargar en modo silencioso para NO destruir la lista ni saltar al inicio del scroll
+      await _cargar(silencioso: true);
       if (!mounted) return;
 
       final cerrada = actualizada['estado']?.toString() == 'cumplida';
@@ -254,12 +400,67 @@ class _SancionesScreenState extends State<SancionesScreen> {
     }
   }
 
+  Future<void> _abrirMapaVueltasGps(Map<String, dynamic> sancion) async {
+    final idCond = sancion['id_conductor']?.toString() ?? '';
+    final fechaRaw = (sancion['fecha']?.toString().trim().isNotEmpty == true)
+        ? sancion['fecha'].toString().trim()
+        : _fechaSeleccionadaIso;
+    final fechaSancion =
+        fechaRaw.length >= 10 ? fechaRaw.substring(0, 10) : _fechaSeleccionadaIso;
+    List<String> horasCierre = const [];
+
+    if (idCond.isNotEmpty) {
+      try {
+        final db = await DatabaseHelper.instance.database;
+        final filasCierre = await db.rawQuery('''
+          SELECT hora, tipo
+          FROM vueltas
+          WHERE id_conductor = ?
+            AND SUBSTR(COALESCE(NULLIF(TRIM(fecha), ''), created_at), 1, 10) = ?
+          ORDER BY created_at ASC, hora ASC
+        ''', [idCond, fechaSancion]);
+        horasCierre = filasCierre
+            .where((f) {
+              final tipo = f['tipo']?.toString().toLowerCase() ?? '';
+              final h = f['hora']?.toString() ?? '';
+              return tipo == 'sancion' ||
+                  (h.isNotEmpty &&
+                      ReglasAsistencia.esHoraCastigo(
+                        horaActual: h,
+                        horaInicioCastigo: '21:00',
+                      ));
+            })
+            .map((f) => f['hora']?.toString() ?? '')
+            .where((h) => h.isNotEmpty)
+            .toList();
+      } catch (_) {}
+    }
+
+    if (!mounted) return;
+    final datos = <String, dynamic>{
+      ...sancion,
+      'conductor':
+          (sancion['conductor_nombre'] ?? sancion['conductor'] ?? 'Conductor')
+              .toString(),
+      'unidad': (sancion['numero_interno'] ?? '-').toString(),
+      'placa': (sancion['placa'] ?? 'S/P').toString(),
+      'foto': sancion['conductor_foto']?.toString(),
+      'vueltas_hechas': (sancion['vueltas_cumplidas'] as num?)?.toInt() ?? 0,
+      'vueltas_meta': (sancion['vueltas_asignadas'] as num?)?.toInt() ?? 2,
+      'horas_cierre': horasCierre,
+    };
+
+    await VueltaCastigoSheet.mostrar(context, datos);
+    if (mounted) await _cargar(silencioso: true);
+  }
+
   // ---------------------------------------------------------------------------
   // Interfaz
   // ---------------------------------------------------------------------------
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      extendBody: true,
       backgroundColor: _kFondo,
       bottomNavigationBar: AppBottomBar(
         currentTab: AppBottomTab.sanciones,
@@ -280,11 +481,6 @@ class _SancionesScreenState extends State<SancionesScreen> {
               context,
               MaterialPageRoute(builder: (_) => const AsistenciaScreen()),
             );
-          } else if (tab == AppBottomTab.vueltas) {
-            Navigator.pushReplacement(
-              context,
-              MaterialPageRoute(builder: (_) => const VueltasScreen()),
-            );
           } else if (tab == AppBottomTab.cuotas) {
             Navigator.pushReplacement(
               context,
@@ -294,29 +490,116 @@ class _SancionesScreenState extends State<SancionesScreen> {
         },
       ),
       body: RefreshIndicator(
-        onRefresh: _cargar,
+        onRefresh: _refrescarConNube,
         color: _kVerdeContinental,
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(
-            parent: BouncingScrollPhysics(),
+            parent: ClampingScrollPhysics(),
           ),
           padding: EdgeInsets.zero,
           children: [
             _encabezado(),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 124),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _kpis(),
-                  const SizedBox(height: 14),
-                  _botonWhatsappDirectiva(),
+                  // Selector diario de fecha (inicia en HOY; permite consultar días anteriores sin perder historial)
+                  _selectorFechaDia(),
+                  // Solo directiva operativa (Superadmin, Inspector, Admin, Supervisor) ve el dashboard de KPIs
+                  if (!SesionService.instance.usaVistaConductorOperativa) ...[
+                    const SizedBox(height: 12),
+                    _kpis(),
+                  ],
+                  const SizedBox(height: 12),
+                  // Acceso directo al circuito oficial de vueltas de castigo (unificado desde Vueltas)
+                  _tarjetaCircuitoCastigo(),
+                  // Solo directiva operativa (Superadmin, Admin, Supervisor) ve el informe masivo WhatsApp
+                  if (!SesionService.instance.usaVistaConductorOperativa) ...[
+                    const SizedBox(height: 12),
+                    _botonWhatsappDirectiva(),
+                  ],
                   const SizedBox(height: 14),
                   _filtros(),
                   const SizedBox(height: 14),
                   _contenido(),
                 ],
               ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Acceso directo a la ruta oficial del circuito de castigo (14.69 km).
+  Widget _tarjetaCircuitoCastigo() {
+    return InkWell(
+      borderRadius: BorderRadius.circular(18),
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const RutaOficialScreen()),
+        );
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: _kBorde),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.03),
+              blurRadius: 8,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: _kVerdeClaro,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Icon(
+                Icons.alt_route_rounded,
+                color: _kVerdeContinental,
+                size: 22,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Circuito de vueltas de castigo',
+                    style: TextStyle(
+                      color: _kTexto,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Villadela ⇄ Teleférico Amarillo (${RutaContinental.distanciaCircuitoKm.toStringAsFixed(2)} km)',
+                    style: const TextStyle(
+                      color: _kSlate,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(
+              Icons.chevron_right_rounded,
+              color: _kVerdeContinental,
+              size: 22,
             ),
           ],
         ),
@@ -406,7 +689,7 @@ class _SancionesScreenState extends State<SancionesScreen> {
               ),
             ),
             GestureDetector(
-              onTap: _cargando ? null : _cargar,
+              onTap: _cargando ? null : _refrescarConNube,
               child: Container(
                 width: 42,
                 height: 42,
@@ -434,6 +717,70 @@ class _SancionesScreenState extends State<SancionesScreen> {
     );
   }
 
+  /// Selector compacto de fecha diaria para consultar sanciones de hoy o días pasados.
+  Widget _selectorFechaDia() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _kBorde),
+      ),
+      child: Row(
+        children: [
+          IconButton(
+            onPressed: () => _cambiarDia(-1),
+            icon: const Icon(
+              Icons.chevron_left_rounded,
+              color: _kVerdeContinental,
+              size: 22,
+            ),
+            tooltip: 'Día anterior',
+            visualDensity: VisualDensity.compact,
+          ),
+          Expanded(
+            child: InkWell(
+              onTap: _elegirFechaCalendario,
+              borderRadius: BorderRadius.circular(10),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(
+                      Icons.calendar_today_rounded,
+                      size: 14,
+                      color: _kVerdeContinental,
+                    ),
+                    const SizedBox(width: 7),
+                    Text(
+                      _etiquetaFechaSeleccionada(),
+                      style: const TextStyle(
+                        color: _kTexto,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            onPressed: _esHoy ? null : () => _cambiarDia(1),
+            icon: Icon(
+              Icons.chevron_right_rounded,
+              color: _esHoy ? const Color(0xFFCBD5E1) : _kVerdeContinental,
+              size: 22,
+            ),
+            tooltip: 'Día siguiente',
+            visualDensity: VisualDensity.compact,
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _kpis() {
     return Row(
       children: [
@@ -447,12 +794,12 @@ class _SancionesScreenState extends State<SancionesScreen> {
         ),
         const SizedBox(width: 8),
         _kpiCard(
-          icono: Icons.access_time_filled_rounded,
+          icono: Icons.pending_actions_rounded,
           color: _kAmbar,
-          fondo: _kAmbarClaro,
-          valor: '$_enCurso',
-          etiqueta: 'En curso',
-          tipo: 'en_curso',
+          fondo: const Color(0xFFFEF3C7),
+          valor: '$_pendientes',
+          etiqueta: 'Pendientes',
+          tipo: 'pendientes',
         ),
         const SizedBox(width: 8),
         _kpiCard(
@@ -544,7 +891,9 @@ class _SancionesScreenState extends State<SancionesScreen> {
             onPressed: () => InformeSancionesWhatsappDialog.mostrar(
               context,
               sanciones: _sanciones,
+              ausentes: _ausentes,
               horaLimite: limite,
+              fecha: _fechaSeleccionada,
             ),
             icon: const Icon(Icons.chat_rounded, size: 17, color: Colors.white),
             label: const Text(
@@ -571,7 +920,9 @@ class _SancionesScreenState extends State<SancionesScreen> {
           onPressed: () async {
             final msg = InformeSancionesWhatsappDialog.construirTextoInforme(
               sanciones: _sanciones,
+              ausentes: _ausentes,
               horaLimite: limite,
+              fecha: _fechaSeleccionada,
             );
             await DialogoInformeWhatsapp.lanzarWhatsappDirecto(
               context,
@@ -601,19 +952,20 @@ class _SancionesScreenState extends State<SancionesScreen> {
   }
 
   Widget _filtros() {
-    final filtros = <(String, String, int)>[
-      ('todas', 'Todas', _sanciones.length),
-      ('en_curso', 'En curso', _enCurso),
-      ('cumplidas', 'Cumplidas', _cumplidas),
+    // Filtros limpios sin conteos entre paréntesis por solicitud del usuario
+    const filtros = <(String, String)>[
+      ('todas', 'Todas'),
+      ('pendientes', 'Pendientes'),
+      ('cumplidas', 'Cumplidas'),
     ];
 
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
-      physics: const BouncingScrollPhysics(),
+      physics: const ClampingScrollPhysics(),
       child: Row(
         children: [
-          for (final (clave, etiqueta, cantidad) in filtros) ...[
-            _chipFiltro(clave, '$etiqueta ($cantidad)'),
+          for (final (clave, etiqueta) in filtros) ...[
+            _chipFiltro(clave, etiqueta),
             if (clave != filtros.last.$1) const SizedBox(width: 8),
           ],
         ],
@@ -713,7 +1065,7 @@ class _SancionesScreenState extends State<SancionesScreen> {
 
   Widget _estadoVacio() {
     final mensaje = switch (_filtro) {
-      'en_curso' => 'No hay sanciones pendientes de cumplir.',
+      'pendientes' => 'No hay sanciones pendientes de cumplir.',
       'cumplidas' => 'Todavía no se cerró ninguna sanción.',
       _ => 'No hay sanciones registradas.',
     };
@@ -808,89 +1160,141 @@ class _SancionesScreenState extends State<SancionesScreen> {
         ),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(18),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(height: 3, color: _kVerdeActivo),
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 11,
-                ),
-                child: Row(
-                  children: [
-                    AvatarConductor(
-                      foto: foto,
-                      nombre: nombre,
-                      radio: 19,
-                      fontSize: 11,
-                    ),
-                    const SizedBox(width: 11),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            nombre,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: _kTexto,
-                              fontWeight: FontWeight.w800,
-                              fontSize: 14,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            resumenCompacto,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: _kSlate,
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: () => _abrirMapaVueltasGps(s),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(height: 3, color: _kVerdeActivo),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            AvatarConductor(
+                              foto: foto,
+                              nombre: nombre,
+                              radio: 19,
                               fontSize: 11,
-                              fontWeight: FontWeight.w600,
                             ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFECFDF5),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0xFFA7F3D0)),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.check_circle_rounded,
-                            color: Color(0xFF02634C),
-                            size: 13,
-                          ),
-                          SizedBox(width: 4),
-                          Text(
-                            'CUMPLIDA',
-                            style: TextStyle(
-                              color: Color(0xFF02634C),
-                              fontSize: 10,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: 0.3,
+                            const SizedBox(width: 11),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    nombre,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: _kTexto,
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    resumenCompacto,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: _kSlate,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFECFDF5),
+                                borderRadius: BorderRadius.circular(10),
+                                border:
+                                    Border.all(color: const Color(0xFFA7F3D0)),
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.check_circle_rounded,
+                                    color: Color(0xFF02634C),
+                                    size: 13,
+                                  ),
+                                  SizedBox(width: 4),
+                                  Text(
+                                    'CUMPLIDA',
+                                    style: TextStyle(
+                                      color: Color(0xFF02634C),
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.3,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 9,
                           ),
-                        ],
-                      ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFECFDF5),
+                            borderRadius: BorderRadius.circular(12),
+                            border:
+                                Border.all(color: const Color(0xFF6EE7B7)),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(
+                                Icons.route_rounded,
+                                color: _kVerdeContinental,
+                                size: 17,
+                              ),
+                              const SizedBox(width: 7),
+                              Flexible(
+                                child: Text(
+                                  'Ver vueltas cumplidas ($cumplidas/$asignadas) • Mapa GPS',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: _kVerdeContinental,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              const Icon(
+                                Icons.chevron_right_rounded,
+                                color: _kVerdeContinental,
+                                size: 18,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       );
@@ -1084,7 +1488,7 @@ class _SancionesScreenState extends State<SancionesScreen> {
         border: Border.all(color: border),
       ),
       child: Text(
-        cumplida ? 'CUMPLIDA' : 'EN CURSO',
+        cumplida ? 'CUMPLIDA' : 'PENDIENTE',
         style: TextStyle(
           color: color,
           fontSize: 10,
@@ -1190,12 +1594,11 @@ class _SancionesScreenState extends State<SancionesScreen> {
     required int faltan,
   }) {
     if (cumplida) {
+      final asignadas = (sancion['vueltas_asignadas'] as num?)?.toInt() ?? 2;
+      final cumplidas = (sancion['vueltas_cumplidas'] as num?)?.toInt() ?? asignadas;
       return InkWell(
         borderRadius: BorderRadius.circular(14),
-        onTap: () async {
-          await VueltaCastigoSheet.mostrar(context, sancion);
-          if (mounted) await _cargar();
-        },
+        onTap: () => _abrirMapaVueltasGps(sancion),
         child: Container(
           width: double.infinity,
           padding: const EdgeInsets.symmetric(vertical: 12),
@@ -1204,14 +1607,14 @@ class _SancionesScreenState extends State<SancionesScreen> {
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: const Color(0xFFA7F3D0)),
           ),
-          child: const Row(
+          child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(Icons.verified_rounded, color: Color(0xFF02634C), size: 19),
-              SizedBox(width: 7),
+              const Icon(Icons.verified_rounded, color: Color(0xFF02634C), size: 19),
+              const SizedBox(width: 7),
               Text(
-                'Sanción cumplida (2/2) • Ver vueltas GPS',
-                style: TextStyle(
+                'Sanción cumplida ($cumplidas/$asignadas) • Ver vueltas GPS',
+                style: const TextStyle(
                   color: Color(0xFF02634C),
                   fontWeight: FontWeight.w800,
                   fontSize: 12.5,
@@ -1227,10 +1630,7 @@ class _SancionesScreenState extends State<SancionesScreen> {
       return SizedBox(
         width: double.infinity,
         child: ElevatedButton.icon(
-          onPressed: () async {
-            await VueltaCastigoSheet.mostrar(context, sancion);
-            if (mounted) await _cargar();
-          },
+          onPressed: () => _abrirMapaVueltasGps(sancion),
           icon: const Icon(Icons.satellite_alt_rounded, size: 18, color: Colors.white),
           label: Text(
             'Cumplir vueltas con GPS (faltan $faltan)',
@@ -1253,71 +1653,99 @@ class _SancionesScreenState extends State<SancionesScreen> {
       );
     }
 
-    return SizedBox(
-      width: double.infinity,
-      child: ElevatedButton(
-        onPressed: _registrando ? null : () => _registrarVuelta(sancion),
-        style: ElevatedButton.styleFrom(
-          backgroundColor: _kVerdeContinental,
-          foregroundColor: Colors.white,
-          disabledBackgroundColor: _kSlate,
-          disabledForegroundColor: Colors.white70,
-          elevation: 2,
-          padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 14),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ElevatedButton(
+          onPressed: _registrando ? null : () => _registrarVuelta(sancion),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: _kVerdeContinental,
+            foregroundColor: Colors.white,
+            disabledBackgroundColor: _kSlate,
+            disabledForegroundColor: Colors.white70,
+            elevation: 2,
+            padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 14),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (_registrando)
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              else
+                const Icon(
+                  Icons.add_task_rounded,
+                  size: 18,
+                  color: Colors.white,
+                ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  'Registrar vuelta (faltan $faltan)',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13,
+                    color: Colors.white,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: const Text(
+                  'MANUAL',
+                  style: TextStyle(
+                    color: _kVerdeContinental,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 10,
+                    letterSpacing: 0.6,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            if (_registrando)
-              const SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: Colors.white,
-                ),
-              )
-            else
-              const Icon(
-                Icons.add_task_rounded,
-                size: 18,
-                color: Colors.white,
-              ),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                'Registrar vuelta (faltan $faltan)',
-                style: const TextStyle(
-                  fontWeight: FontWeight.w800,
-                  fontSize: 13,
-                  color: Colors.white,
-                ),
-                overflow: TextOverflow.ellipsis,
-              ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: () => _abrirMapaVueltasGps(sancion),
+          icon: const Icon(
+            Icons.route_rounded,
+            size: 17,
+            color: _kVerdeContinental,
+          ),
+          label: const Text(
+            'Ver recorrido GPS de vueltas',
+            style: TextStyle(
+              color: _kVerdeContinental,
+              fontWeight: FontWeight.w700,
+              fontSize: 12.5,
             ),
-            const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: const Text(
-                'DEMO',
-                style: TextStyle(
-                  color: _kVerdeContinental,
-                  fontWeight: FontWeight.w900,
-                  fontSize: 10,
-                  letterSpacing: 0.6,
-                ),
-              ),
+          ),
+          style: OutlinedButton.styleFrom(
+            side: const BorderSide(color: Color(0xFFA8E6C8), width: 1.3),
+            backgroundColor: const Color(0xFFF0FDF4),
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
             ),
-          ],
+          ),
         ),
-      ),
+      ],
     );
   }
 
@@ -1329,7 +1757,7 @@ class _SancionesScreenState extends State<SancionesScreen> {
         return 'Manual';
       case 'demo_castigo':
       case 'simulado':
-        return 'Simulación';
+        return 'Manual';
       default:
         return 'Origen desconocido';
     }

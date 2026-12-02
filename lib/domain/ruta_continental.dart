@@ -1,188 +1,260 @@
 import 'dart:math' as math;
 import 'package:latlong2/latlong.dart';
 
-/// Coordenadas y trazado vial real del Sindicato Mixto de Transporte Continental
-/// Extraído de las grabaciones satelitales Geo Tracker:
-/// - Ida (vuelta uno): 7_nov_2026,_10_24_27.gpx (75.5 m)
-/// - Vuelta (vuelta dos): 7_nov_2026,_10_26_04.gpx (85.6 m)
+/// Coordenadas y trazado vial oficial del Sindicato Mixto de Transporte Continental
+/// Extraído de la grabación satelital completa Geo Tracker (5_nov_2026,_14_30_16.gpx):
+/// - Ida (Parada A Cruce Villadela -> Parada B Teleférico Amarillo): 7.16 km (86 vértices)
+/// - Vuelta (Parada B Teleférico Amarillo -> Parada A Cruce Villadela): 7.56 km (86 vértices)
+/// - Circuito completo: 14.72 km
 class RutaContinental {
   RutaContinental._();
 
-  /// Parada A: Cruce Villadela / Inicio de Ruta (Elevación: 3977.8 m)
-  static const LatLng paradaAVilladela = LatLng(-16.57568833, -68.23764500);
+  /// Parada A: Cruce Villadela / Inicio de Ruta (Waypoint oficial: Parada de ~3 min)
+  static const LatLng paradaAVilladela = LatLng(-16.53454833, -68.19160500);
 
-  /// Parada B: Teleférico / Punto de Retorno (Elevación: 3976.3 m)
-  static const LatLng paradaBTeleferico = LatLng(-16.57617500, -68.23820333);
+  /// Parada B: Teleférico Amarillo - Mirador / Punto de Retorno (Waypoint oficial: Parada de ~5 min)
+  static const LatLng paradaBTeleferico = LatLng(-16.51834167, -68.15143667);
 
-  /// Distancia oficial del circuito completo en kilómetros (161 m = 0.16 km)
-  static const double distanciaCircuitoKm = 0.16;
-  static const double distanciaIdaKm = 0.08;
-  static const double distanciaVueltaKm = 0.09;
+  /// Distancia oficial del circuito completo en kilómetros (14.72 km)
+  static const double distanciaCircuitoKm = 14.72;
+  static const double distanciaIdaKm = 7.16;
+  static const double distanciaVueltaKm = 7.56;
 
-  /// Trazado real de IDA (vuelta uno): Parada A -> Parada B
+  /// Trazado oficial de IDA: Parada A (Cruce Villadela) -> Parada B (Teleférico Amarillo)
   static const List<LatLng> puntosIda = [
-    LatLng(-16.57568833, -68.23764500),
-    LatLng(-16.57570375, -68.23766542),
-    LatLng(-16.57571916, -68.23768584),
-    LatLng(-16.57573458, -68.23770625),
-    LatLng(-16.57575000, -68.23772667),
-    LatLng(-16.57577000, -68.23774375),
-    LatLng(-16.57579000, -68.23776084),
-    LatLng(-16.57581000, -68.23777792),
-    LatLng(-16.57583000, -68.23779500),
-    LatLng(-16.57584458, -68.23781542),
-    LatLng(-16.57585917, -68.23783583),
-    LatLng(-16.57587375, -68.23785625),
-    LatLng(-16.57588833, -68.23787667),
-    LatLng(-16.57590417, -68.23789584),
-    LatLng(-16.57592000, -68.23791500),
-    LatLng(-16.57593583, -68.23793416),
-    LatLng(-16.57595167, -68.23795333),
-    LatLng(-16.57596792, -68.23797250),
-    LatLng(-16.57598417, -68.23799166),
-    LatLng(-16.57600042, -68.23801083),
-    LatLng(-16.57601667, -68.23803000),
-    LatLng(-16.57603167, -68.23804875),
-    LatLng(-16.57604667, -68.23806750),
-    LatLng(-16.57606167, -68.23808625),
-    LatLng(-16.57607667, -68.23810500),
-    LatLng(-16.57609125, -68.23812292),
-    LatLng(-16.57610583, -68.23814083),
-    LatLng(-16.57612042, -68.23815875),
-    LatLng(-16.57613500, -68.23817667),
-    LatLng(-16.57614500, -68.23818334),
-    LatLng(-16.57615500, -68.23819000),
-    LatLng(-16.57616500, -68.23819667),
-    LatLng(-16.57617500, -68.23820333),
+    LatLng(-16.53454833, -68.19160500),
+    LatLng(-16.53440167, -68.19140667),
+    LatLng(-16.53426000, -68.19125167),
+    LatLng(-16.53419167, -68.19121000),
+    LatLng(-16.53426833, -68.19100833),
+    LatLng(-16.53439833, -68.19085833),
+    LatLng(-16.53471667, -68.19081333),
+    LatLng(-16.53480833, -68.19076167),
+    LatLng(-16.53486167, -68.19068000),
+    LatLng(-16.53487833, -68.19035000),
+    LatLng(-16.53498667, -68.19015833),
+    LatLng(-16.53776500, -68.18627667),
+    LatLng(-16.53790000, -68.18611833),
+    LatLng(-16.53832333, -68.18589833),
+    LatLng(-16.53839667, -68.18579667),
+    LatLng(-16.53848667, -68.18533833),
+    LatLng(-16.53857833, -68.18517667),
+    LatLng(-16.54299333, -68.17902500),
+    LatLng(-16.54318000, -68.17882833),
+    LatLng(-16.54358000, -68.17857000),
+    LatLng(-16.54374167, -68.17810500),
+    LatLng(-16.54420167, -68.17753500),
+    LatLng(-16.54446667, -68.17714167),
+    LatLng(-16.54522667, -68.17623000),
+    LatLng(-16.54533167, -68.17613000),
+    LatLng(-16.54544833, -68.17609333),
+    LatLng(-16.54557167, -68.17614000),
+    LatLng(-16.54564167, -68.17626667),
+    LatLng(-16.54561667, -68.17640667),
+    LatLng(-16.54552833, -68.17650000),
+    LatLng(-16.54518333, -68.17649500),
+    LatLng(-16.54162667, -68.17524500),
+    LatLng(-16.53964167, -68.17461000),
+    LatLng(-16.53907167, -68.17437500),
+    LatLng(-16.53890833, -68.17424667),
+    LatLng(-16.53837333, -68.17362000),
+    LatLng(-16.53735667, -68.17257500),
+    LatLng(-16.53680667, -68.17190500),
+    LatLng(-16.53678333, -68.17178000),
+    LatLng(-16.53688333, -68.17167833),
+    LatLng(-16.53710333, -68.17155167),
+    LatLng(-16.53714167, -68.17145333),
+    LatLng(-16.53678833, -68.17113500),
+    LatLng(-16.53401833, -68.16911167),
+    LatLng(-16.53145167, -68.16717833),
+    LatLng(-16.53081167, -68.16674333),
+    LatLng(-16.52866167, -68.16511667),
+    LatLng(-16.52747500, -68.16428333),
+    LatLng(-16.52600667, -68.16318667),
+    LatLng(-16.52582500, -68.16301500),
+    LatLng(-16.52364000, -68.16141667),
+    LatLng(-16.52354833, -68.16133167),
+    LatLng(-16.52355167, -68.16120833),
+    LatLng(-16.52401500, -68.16061833),
+    LatLng(-16.52406167, -68.16053000),
+    LatLng(-16.52404167, -68.16042500),
+    LatLng(-16.52331667, -68.15984500),
+    LatLng(-16.52334333, -68.15973000),
+    LatLng(-16.52347000, -68.15953333),
+    LatLng(-16.52394833, -68.15890333),
+    LatLng(-16.52391667, -68.15879667),
+    LatLng(-16.52378500, -68.15865167),
+    LatLng(-16.52380167, -68.15853833),
+    LatLng(-16.52430167, -68.15728833),
+    LatLng(-16.52440000, -68.15699167),
+    LatLng(-16.52441000, -68.15679167),
+    LatLng(-16.52303833, -68.15619667),
+    LatLng(-16.52218500, -68.15577667),
+    LatLng(-16.52162167, -68.15561667),
+    LatLng(-16.52131833, -68.15547667),
+    LatLng(-16.52125833, -68.15537833),
+    LatLng(-16.52127000, -68.15524500),
+    LatLng(-16.52144833, -68.15474833),
+    LatLng(-16.52214833, -68.15302000),
+    LatLng(-16.52212000, -68.15291500),
+    LatLng(-16.52111833, -68.15241167),
+    LatLng(-16.51911667, -68.15160833),
+    LatLng(-16.51782333, -68.15101500),
+    LatLng(-16.51771333, -68.15103333),
+    LatLng(-16.51776000, -68.15113000),
+    LatLng(-16.51840167, -68.15142667),
+    LatLng(-16.51834167, -68.15143667),
   ];
 
-  /// Trazado real de VUELTA (vuelta dos): Parada B -> Parada A
+  /// Trazado oficial de VUELTA: Parada B (Teleférico Amarillo) -> Parada A (Cruce Villadela)
   static const List<LatLng> puntosVuelta = [
-    LatLng(-16.57617500, -68.23820333),
-    LatLng(-16.57615750, -68.23818667),
-    LatLng(-16.57614000, -68.23817000),
-    LatLng(-16.57612250, -68.23815334),
-    LatLng(-16.57610500, -68.23813667),
-    LatLng(-16.57608583, -68.23812209),
-    LatLng(-16.57606666, -68.23810750),
-    LatLng(-16.57604750, -68.23809291),
-    LatLng(-16.57602833, -68.23807833),
-    LatLng(-16.57601250, -68.23806041),
-    LatLng(-16.57599666, -68.23804250),
-    LatLng(-16.57598083, -68.23802459),
-    LatLng(-16.57596500, -68.23800667),
-    LatLng(-16.57594833, -68.23798750),
-    LatLng(-16.57593166, -68.23796834),
-    LatLng(-16.57591500, -68.23794917),
-    LatLng(-16.57589833, -68.23793000),
-    LatLng(-16.57588292, -68.23791208),
-    LatLng(-16.57586750, -68.23789417),
-    LatLng(-16.57585209, -68.23787625),
-    LatLng(-16.57583667, -68.23785833),
-    LatLng(-16.57581875, -68.23784000),
-    LatLng(-16.57580084, -68.23782166),
-    LatLng(-16.57578292, -68.23780333),
-    LatLng(-16.57576500, -68.23778500),
-    LatLng(-16.57574917, -68.23776542),
-    LatLng(-16.57573334, -68.23774583),
-    LatLng(-16.57571750, -68.23772625),
-    LatLng(-16.57570167, -68.23770667),
-    LatLng(-16.57568667, -68.23768667),
-    LatLng(-16.57567167, -68.23766667),
-    LatLng(-16.57565667, -68.23764667),
-    LatLng(-16.57564167, -68.23762667),
-    LatLng(-16.57565333, -68.23763125),
-    LatLng(-16.57566500, -68.23763583),
-    LatLng(-16.57567666, -68.23764042),
-    LatLng(-16.57568833, -68.23764500),
+    LatLng(-16.51834167, -68.15143667),
+    LatLng(-16.51837833, -68.15132167),
+    LatLng(-16.51832333, -68.15123333),
+    LatLng(-16.51811833, -68.15118167),
+    LatLng(-16.51782167, -68.15099500),
+    LatLng(-16.51772833, -68.15099667),
+    LatLng(-16.51773500, -68.15109833),
+    LatLng(-16.51813333, -68.15129833),
+    LatLng(-16.51901000, -68.15167333),
+    LatLng(-16.51920333, -68.15171000),
+    LatLng(-16.51931500, -68.15169333),
+    LatLng(-16.52089000, -68.15247833),
+    LatLng(-16.52204833, -68.15296333),
+    LatLng(-16.52212833, -68.15304833),
+    LatLng(-16.52211833, -68.15318500),
+    LatLng(-16.52167667, -68.15417833),
+    LatLng(-16.52122000, -68.15533000),
+    LatLng(-16.52125667, -68.15543000),
+    LatLng(-16.52156500, -68.15560167),
+    LatLng(-16.52411667, -68.15669167),
+    LatLng(-16.52430167, -68.15680167),
+    LatLng(-16.52436333, -68.15691000),
+    LatLng(-16.52375167, -68.15851000),
+    LatLng(-16.52374833, -68.15865000),
+    LatLng(-16.52379833, -68.15874333),
+    LatLng(-16.52389667, -68.15881167),
+    LatLng(-16.52390500, -68.15892000),
+    LatLng(-16.52355000, -68.15942833),
+    LatLng(-16.52332500, -68.15986500),
+    LatLng(-16.52340667, -68.15996333),
+    LatLng(-16.52401167, -68.16041333),
+    LatLng(-16.52405333, -68.16052000),
+    LatLng(-16.52356167, -68.16126833),
+    LatLng(-16.52356833, -68.16138833),
+    LatLng(-16.53063667, -68.16663833),
+    LatLng(-16.53073500, -68.16671667),
+    LatLng(-16.53084500, -68.16689833),
+    LatLng(-16.53143167, -68.16740333),
+    LatLng(-16.53282667, -68.16840000),
+    LatLng(-16.53448167, -68.16966500),
+    LatLng(-16.53690167, -68.17143833),
+    LatLng(-16.53692833, -68.17153000),
+    LatLng(-16.53683333, -68.17162000),
+    LatLng(-16.53526500, -68.17258167),
+    LatLng(-16.53481167, -68.17277500),
+    LatLng(-16.53450667, -68.17303167),
+    LatLng(-16.53473500, -68.17317167),
+    LatLng(-16.53775000, -68.17428833),
+    LatLng(-16.54135167, -68.17548500),
+    LatLng(-16.54373000, -68.17634167),
+    LatLng(-16.54391167, -68.17643333),
+    LatLng(-16.54400500, -68.17652833),
+    LatLng(-16.54411833, -68.17673500),
+    LatLng(-16.54417667, -68.17713667),
+    LatLng(-16.54413667, -68.17735667),
+    LatLng(-16.54403167, -68.17757667),
+    LatLng(-16.54359333, -68.17810500),
+    LatLng(-16.54322333, -68.17824167),
+    LatLng(-16.54314000, -68.17837500),
+    LatLng(-16.54310000, -68.17869333),
+    LatLng(-16.54300333, -68.17891667),
+    LatLng(-16.54208667, -68.18019833),
+    LatLng(-16.54059667, -68.18217667),
+    LatLng(-16.54009833, -68.18294333),
+    LatLng(-16.53841833, -68.18529500),
+    LatLng(-16.53831833, -68.18536500),
+    LatLng(-16.53806833, -68.18541333),
+    LatLng(-16.53794667, -68.18548333),
+    LatLng(-16.53786833, -68.18561167),
+    LatLng(-16.53782000, -68.18606500),
+    LatLng(-16.53751000, -68.18656500),
+    LatLng(-16.53545833, -68.18946000),
+    LatLng(-16.53487000, -68.19025833),
+    LatLng(-16.53465833, -68.19036167),
+    LatLng(-16.53453667, -68.19037000),
+    LatLng(-16.53444167, -68.19046167),
+    LatLng(-16.53445167, -68.19068833),
+    LatLng(-16.53451333, -68.19078833),
+    LatLng(-16.53545167, -68.19169000),
+    LatLng(-16.53595833, -68.19210667),
+    LatLng(-16.53604833, -68.19228500),
+    LatLng(-16.53602667, -68.19239000),
+    LatLng(-16.53571500, -68.19270333),
+    LatLng(-16.53480000, -68.19186500),
+    LatLng(-16.53460167, -68.19161667),
+    LatLng(-16.53454833, -68.19160500),
   ];
 
   /// Circuito completo continuo (Ida + Vuelta)
   static List<LatLng> get circuitoCompleto => [...puntosIda, ...puntosVuelta];
 
-  /// Coordenadas exactas grabadas en "vuelta uno" (7_nov_2026,_10_24_27.gpx): A -> B
-  static const List<LatLng> puntosCrudosVueltaUno = [
-    LatLng(-16.57568833, -68.23764500),
-    LatLng(-16.57575000, -68.23772667),
-    LatLng(-16.57583000, -68.23779500),
-    LatLng(-16.57588833, -68.23787667),
-    LatLng(-16.57595167, -68.23795333),
-    LatLng(-16.57601667, -68.23803000),
-    LatLng(-16.57607667, -68.23810500),
-    LatLng(-16.57613500, -68.23817667),
-  ];
+  /// Alias compatibles con el monitor de vueltas de castigo
+  static List<LatLng> get puntosCrudosVueltaUno => puntosIda;
+  static List<LatLng> get puntosCrudosVueltaDos => puntosVuelta;
 
-  /// Coordenadas exactas grabadas en "vuelta dos" (7_nov_2026,_10_26_04.gpx): B -> A
-  static const List<LatLng> puntosCrudosVueltaDos = [
-    LatLng(-16.57617500, -68.23820333),
-    LatLng(-16.57610500, -68.23813667),
-    LatLng(-16.57602833, -68.23807833),
-    LatLng(-16.57596500, -68.23800667),
-    LatLng(-16.57589833, -68.23793000),
-    LatLng(-16.57583667, -68.23785833),
-    LatLng(-16.57576500, -68.23778500),
-    LatLng(-16.57570167, -68.23770667),
-    LatLng(-16.57564167, -68.23762667),
-  ];
-
-  /// Geocerca Rectangular Oficial de Parada A (cubre inicio de vuelta uno y cierre de vuelta dos sobre la calle,
-  /// manteniéndose alejada del interior de la vivienda en -16.575788, -68.237622).
+  /// Geocerca Rectangular Oficial de Parada A (Cruce Villadela, ~75 m x 24 m orientada sobre toda la cuadra/fila de trufis hasta la esquina)
   static const List<LatLng> rectanguloParadaA = [
-    LatLng(-16.575595, -68.237625),
-    LatLng(-16.575650, -68.237575),
-    LatLng(-16.575735, -68.237685),
-    LatLng(-16.575680, -68.237735),
+    LatLng(-16.53471919, -68.19163022),
+    LatLng(-16.53425725, -68.19111863),
+    LatLng(-16.53410031, -68.19127282),
+    LatLng(-16.53456225, -68.19178442),
   ];
 
-  /// Geocerca Rectangular Oficial de Parada B (cubre el final de vuelta uno [-16.576135, -68.23817667]
-  /// y el inicio de vuelta dos [-16.576175, -68.23820333] / [-16.576105, -68.23813667]).
+  /// Geocerca Rectangular Oficial de Parada B (Teleférico Amarillo - Mirador, ~192 m x 38 m
+  /// cubriendo toda la avenida de retorno desde la rotonda superior hasta la unión inferior de carriles)
   static const List<LatLng> rectanguloParadaB = [
-    LatLng(-16.576065, -68.238145),
-    LatLng(-16.576125, -68.238085),
-    LatLng(-16.576230, -68.238210),
-    LatLng(-16.576170, -68.238270),
+    LatLng(-16.51929165, -68.15153415),
+    LatLng(-16.51769884, -68.15084684),
+    LatLng(-16.51756835, -68.15117585),
+    LatLng(-16.51916116, -68.15186316),
   ];
 
-  /// Verifica si [p] está en el Punto A usando el rectángulo y las coordenadas finales/iniciales
-  /// de vuelta uno y vuelta dos (excluyendo siempre la zona interior de la casa al sur de -16.575740).
+  /// Verifica si [p] está en el Punto A (Cruce Villadela) usando el rectángulo oficial
+  /// o dentro de 14 m del waypoint central de la parada.
   static bool estaEnZonaParadaA(LatLng p, [List<LatLng>? poligonoCustom]) {
-    if (p.latitude < -16.575740) return false;
     final poly = poligonoCustom ?? rectanguloParadaA;
-    if (estaDentroDeRectangulo(p, poly, margenMetros: 0.0)) return true;
-    const puntosClaveA = [
-      LatLng(-16.57568833, -68.23764500), // Inicio vuelta uno
-      LatLng(-16.57570167, -68.23770667), // Llegada vuelta dos (penúltimo punto)
-      LatLng(-16.57564167, -68.23762667), // Cierre vuelta dos (último punto)
-    ];
-    for (final pa in puntosClaveA) {
-      if (_distanciaMetros(p, pa) <= 5.0) return true;
-    }
-    return false;
+    if (estaDentroDeRectangulo(p, poly, margenMetros: 4.0)) return true;
+    return _distanciaMetros(p, paradaAVilladela) <= 14.0;
   }
 
-  /// Verifica si [p] está en el Punto B usando el rectángulo y las coordenadas de retorno
-  /// de vuelta uno y vuelta dos.
+  /// Verifica si [p] está en el Punto B (Teleférico Amarillo - Mirador) usando el rectángulo oficial
+  /// o dentro de 14 m del waypoint central de la parada.
   static bool estaEnZonaParadaB(LatLng p, [List<LatLng>? poligonoCustom]) {
     final poly = poligonoCustom ?? rectanguloParadaB;
     if (estaDentroDeRectangulo(p, poly, margenMetros: 4.0)) return true;
-    const puntosClaveB = [
-      LatLng(-16.57613500, -68.23817667), // Fin vuelta uno
-      LatLng(-16.57607667, -68.23810500), // Penúltimo vuelta uno
-      LatLng(-16.57617500, -68.23820333), // Inicio vuelta dos
-      LatLng(-16.57610500, -68.23813667), // Segundo punto vuelta dos
-    ];
-    for (final pb in puntosClaveB) {
-      if (_distanciaMetros(p, pb) <= 7.5) return true;
-    }
-    return false;
+    return _distanciaMetros(p, paradaBTeleferico) <= 14.0;
   }
 
-  /// Retorna la distancia mínima en metros desde [p] a cualquiera de las coordenadas
-  /// grabadas en vuelta uno y vuelta dos.
+  /// Retorna la distancia mínima en metros desde [p] al trazado oficial del circuito (Ida y Vuelta).
   static double distanciaAlCorredorVueltasMetros(LatLng p) {
+    final ruta = circuitoCompleto;
+    if (ruta.length < 2) return double.infinity;
+    const latScale = 111320.0;
+    final lonScale = 111320.0 * math.cos(p.latitude * math.pi / 180.0);
     double minD = double.infinity;
-    for (final pt in [...puntosCrudosVueltaUno, ...puntosCrudosVueltaDos]) {
-      final d = _distanciaMetros(p, pt);
+    for (int i = 0; i < ruta.length - 1; i++) {
+      final a = ruta[i];
+      final b = ruta[i + 1];
+      final px = (p.longitude - a.longitude) * lonScale;
+      final py = (p.latitude - a.latitude) * latScale;
+      final bx = (b.longitude - a.longitude) * lonScale;
+      final by = (b.latitude - a.latitude) * latScale;
+      final len2 = bx * bx + by * by;
+      final t = len2 == 0 ? 0.0 : ((px * bx + py * by) / len2).clamp(0.0, 1.0);
+      final dx = px - t * bx;
+      final dy = py - t * by;
+      final d = math.sqrt(dx * dx + dy * dy);
       if (d < minD) minD = d;
     }
     return minD;
@@ -195,8 +267,8 @@ class RutaContinental {
     final dLat = centroCustom.latitude - paradaAVilladela.latitude;
     final dLon = centroCustom.longitude - paradaAVilladela.longitude;
     if (dLat.abs() < 0.0002 && dLon.abs() < 0.0002) return rectanguloParadaA;
-    // Si viene una coordenada antigua de la BD previa, usar el rectángulo oficial nuevo
-    if ((centroCustom.latitude - (-16.53454833)).abs() < 0.01) {
+    // Si viene la coordenada temporal corta de casa (-16.57568833), usar el rectángulo oficial largo
+    if ((centroCustom.latitude - (-16.57568833)).abs() < 0.01) {
       return rectanguloParadaA;
     }
     return rectanguloParadaA
@@ -211,8 +283,8 @@ class RutaContinental {
     final dLat = centroCustom.latitude - paradaBTeleferico.latitude;
     final dLon = centroCustom.longitude - paradaBTeleferico.longitude;
     if (dLat.abs() < 0.0002 && dLon.abs() < 0.0002) return rectanguloParadaB;
-    // Si viene una coordenada antigua de la BD previa, usar el rectángulo oficial nuevo
-    if ((centroCustom.latitude - (-16.51834167)).abs() < 0.02) {
+    // Si viene la coordenada temporal corta de casa (-16.57617500), usar el rectángulo oficial largo
+    if ((centroCustom.latitude - (-16.57617500)).abs() < 0.01) {
       return rectanguloParadaB;
     }
     return rectanguloParadaB

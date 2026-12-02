@@ -97,7 +97,7 @@ class _GruposConductoresScreenState extends State<GruposConductoresScreen> {
                     child: CircularProgressIndicator(color: _kVerdeOscuro),
                   )
                 : SingleChildScrollView(
-                    physics: const BouncingScrollPhysics(),
+                    physics: const ClampingScrollPhysics(),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 20,
                       vertical: 22,

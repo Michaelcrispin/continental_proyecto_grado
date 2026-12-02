@@ -304,7 +304,7 @@ class _DashboardCuotaScreenState extends State<DashboardCuotaScreen> {
   Widget _buildContenido() {
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(
-        parent: BouncingScrollPhysics(),
+        parent: ClampingScrollPhysics(),
       ),
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
       children: [
@@ -957,7 +957,7 @@ class _DashboardCuotaScreenState extends State<DashboardCuotaScreen> {
   }
 
   // ---------------------------------------------------------------------------
-  // Métodos de pago
+  // Métodos de pago (muestra individualmente el total exacto en Efectivo vs QR)
   // ---------------------------------------------------------------------------
   Widget _buildMetodos() {
     final metodos = _lista(
@@ -965,14 +965,140 @@ class _DashboardCuotaScreenState extends State<DashboardCuotaScreen> {
     ).where((m) => _num(m['total']) > 0).toList();
     final total = metodos.fold<double>(0, (s, m) => s + _num(m['total']));
 
+    // Extraemos el total exacto en Bolivianos y cantidad de personas por cada método
+    double totalEfectivo = 0.0;
+    int personasEfectivo = 0;
+    double totalQr = 0.0;
+    int personasQr = 0;
+    for (final m in metodos) {
+      final key = (m['metodo']?.toString() ?? '').toLowerCase();
+      if (key == 'qr') {
+        totalQr += _num(m['total']);
+        personasQr += ((m['personas'] ?? m['pagos']) as num?)?.toInt() ?? 0;
+      } else {
+        totalEfectivo += _num(m['total']);
+        personasEfectivo +=
+            ((m['personas'] ?? m['pagos']) as num?)?.toInt() ?? 0;
+      }
+    }
+
     return _card(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _tituloSeccion(
             icono: Icons.account_balance_wallet_rounded,
-            titulo: 'Métodos de pago',
-            subtitulo: 'Cómo se cobró esta cuota',
+            titulo: 'Métodos de pago (Efectivo vs QR)',
+            subtitulo: 'Total de dinero recaudado por separado en esta cuota',
+          ),
+          const SizedBox(height: 14),
+          // Tarjetas individuales con el total exacto de dinero en Efectivo y en QR
+          Row(
+            children: [
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFECFDF5),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xFFA7F3D0)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(
+                            Icons.payments_rounded,
+                            size: 16,
+                            color: Color(0xFF059669),
+                          ),
+                          SizedBox(width: 6),
+                          Text(
+                            'Efectivo',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF065F46),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        formatearBs(totalEfectivo),
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w900,
+                          color: Color(0xFF059669),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '$personasEfectivo conductor(es)',
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          color: Color(0xFF047857),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEFF6FF),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xFFBFDBFE)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(
+                            Icons.qr_code_2_rounded,
+                            size: 16,
+                            color: Color(0xFF2563EB),
+                          ),
+                          SizedBox(width: 6),
+                          Text(
+                            'Pago con QR',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF1E40AF),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        formatearBs(totalQr),
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w900,
+                          color: Color(0xFF2563EB),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '$personasQr conductor(es)',
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          color: Color(0xFF1D4ED8),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 14),
           if (metodos.isEmpty)
@@ -1043,21 +1169,21 @@ class _DashboardCuotaScreenState extends State<DashboardCuotaScreen> {
                             const SizedBox(width: 7),
                             Expanded(
                               child: Text(
-                                _nombreMetodo(metodo),
+                                '${_nombreMetodo(metodo)} · ${formatearBs(valor)}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
                                   color: _kTexto,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
                             ),
                             Text(
-                              '${porcentaje.toStringAsFixed(1)}%',
+                              '${porcentaje.toStringAsFixed(0)}%',
                               style: const TextStyle(
                                 color: _kTextoSuave,
-                                fontSize: 10,
+                                fontSize: 10.5,
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
@@ -1069,6 +1195,45 @@ class _DashboardCuotaScreenState extends State<DashboardCuotaScreen> {
                 ),
               ],
             ),
+          // Franja inferior con la suma total exacta recaudada (Efectivo + QR)
+          const SizedBox(height: 14),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF0FDF4),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: _kVerde.withValues(alpha: 0.25)),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.summarize_rounded, size: 18, color: _kVerde),
+                    SizedBox(width: 8),
+                    Text(
+                      'Total recaudado',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        color: _kTexto,
+                      ),
+                    ),
+                  ],
+                ),
+                Text(
+                  formatearBs(total),
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w900,
+                    color: _kVerde,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -1316,7 +1481,7 @@ class _DashboardCuotaScreenState extends State<DashboardCuotaScreen> {
                           ),
                           Text(
                             '$concepto · $fecha · ${_nombreMetodo(metodo)}',
-                            maxLines: 1,
+                            maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
                               color: _kTextoSuave,
@@ -1328,7 +1493,7 @@ class _DashboardCuotaScreenState extends State<DashboardCuotaScreen> {
                     ),
                     const SizedBox(width: 8),
                     Text(
-                      '+${_bs(monto)}',
+                      _bs(monto),
                       style: const TextStyle(
                         color: _kVerde,
                         fontSize: 12,

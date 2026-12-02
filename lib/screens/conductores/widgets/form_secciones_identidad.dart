@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../core/normalizadores.dart';
+import '../../../widgets/password_requisitos_card.dart';
 import 'form_field_widgets.dart';
 
 const Color _kVerdeOscuro = Color(0xFF02634C);
@@ -245,7 +246,9 @@ class SeccionCuentaAcceso extends StatelessWidget {
           label: esEdicion
               ? 'Nueva Contraseña (dejar en blanco para no cambiar)'
               : 'Contraseña de Acceso *',
-          hint: esEdicion ? 'Sin cambios' : 'Mínimo 4 caracteres',
+          hint: esEdicion
+              ? 'Sin cambios'
+              : 'Mín. 8 caracteres, mayúscula, número y signo',
           icon: Icons.lock_outline_rounded,
           obscureText: obscurePass,
           validator: validadorPass,
@@ -258,6 +261,10 @@ class SeccionCuentaAcceso extends StatelessWidget {
             ),
             onPressed: onToggleObscure,
           ),
+        ),
+        PasswordRequisitosCard(
+          controller: passCtrl,
+          soloMostrarSiTieneTexto: esEdicion,
         ),
       ],
     );

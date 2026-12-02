@@ -3,13 +3,16 @@ import '../../core/formato_moneda.dart';
 import '../../core/permisos.dart';
 import '../../services/database_helper.dart';
 import '../../services/economia_repo.dart';
+import '../../services/notificaciones_cuotas_service.dart';
 import '../../services/sesion_service.dart';
+import '../../services/supabase_sync_service.dart';
 import '../../widgets/app_bottom_bar.dart';
 import '../../widgets/avatar_conductor.dart';
+import '../../widgets/dashboard_icon.dart';
+import '../../widgets/overlay_notificacion_whatsapp.dart';
 import '../asistencia/asistencia_screen.dart';
 import '../home_screen.dart';
 import '../sanciones_screen.dart';
-import '../vueltas_screen.dart';
 import 'caja_del_dia_screen.dart';
 import 'cuota_conductor_detalle_screen.dart';
 import 'cuota_detalle_screen.dart';
@@ -18,6 +21,7 @@ import 'informe_economico_screen.dart';
 import 'seleccionar_categoria_screen.dart';
 import '../pasanaco_screen.dart';
 import 'widgets/cuota_card.dart';
+import 'widgets/dialogo_recibo_modal.dart';
 
 const _kVerdeOscuro = Color(0xFF02634C);
 const _kMintBg = Color(0xFFE6F4F0);
@@ -62,7 +66,9 @@ class _CuotasScreenState extends State<CuotasScreen> {
   // ---------------------------------------------------------------------------
   List<Map<String, dynamic>> _cuotasHacienda = [];
   List<Map<String, dynamic>> _cuotasHaciendaFiltradas = [];
-  String _filtroEstadoHacienda = 'todas'; // 'todas' | 'en_cobro' | 'completada'
+  // Inicia en 'en_cobro' para ocultar las cuotas ya completadas al 100%,
+  // moviéndolas automáticamente a la pestaña "Completadas".
+  String _filtroEstadoHacienda = 'en_cobro'; // 'en_cobro' | 'completada' | 'todas'
   bool _mostrarBuscadorHacienda = false;
   final TextEditingController _searchHaciendaCtrl = TextEditingController();
 
@@ -77,7 +83,11 @@ class _CuotasScreenState extends State<CuotasScreen> {
   };
   List<Map<String, dynamic>> _cuotasConductor = [];
   List<Map<String, dynamic>> _cuotasConductorFiltradas = [];
-  String _filtroConductor = 'todas'; // 'todas' | 'debo' | 'al_dia'
+  // Turnos pendientes de Pasanaku donde este conductor es el beneficiario que recibe el pozo
+  List<Map<String, dynamic>> _turnosPasanacoConductor = [];
+  // Filtro activo en "Mis cuotas": inicia en 'en_curso' para ocultar las cuotas
+  // ya pagadas al 100%, las cuales pasan automáticamente a la vista 'completadas'.
+  String _filtroConductor = 'en_curso'; // 'en_curso' | 'debo' | 'completadas'
 
   // ---------------------------------------------------------------------------
   // ESTADO PARA SUPERVISOR ("CHOFERES")
@@ -106,18 +116,32 @@ class _CuotasScreenState extends State<CuotasScreen> {
         return;
       }
     });
+    SupabaseSyncService.instance.cambiosRemotosNotifier.addListener(
+      _onCambiosRemotos,
+    );
+    // Garantizar que el servicio de notificaciones esté activo incluso tras un Hot Reload en Mis cuotas
+    NotificacionesCuotasService.instance.iniciar();
     _cargarDatos();
   }
 
   @override
   void dispose() {
+    SupabaseSyncService.instance.cambiosRemotosNotifier.removeListener(
+      _onCambiosRemotos,
+    );
     _searchHaciendaCtrl.dispose();
     _searchChoferesCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _cargarDatos() async {
-    setState(() => _isLoading = true);
+  void _onCambiosRemotos() {
+    if (mounted) _cargarDatos(silencioso: true);
+  }
+
+  Future<void> _cargarDatos({bool silencioso = false}) async {
+    if (!silencioso) {
+      setState(() => _isLoading = true);
+    }
     try {
       if (_esConductor) {
         await _cargarDatosConductor();
@@ -153,8 +177,12 @@ class _CuotasScreenState extends State<CuotasScreen> {
       final res = await EconomiaRepo.instance.resumenDeudaConductor(idCond);
       final lista =
           await EconomiaRepo.instance.cuotasAgrupadasConductor(idCond);
+      // Consultamos si el conductor tiene un turno próximo/actual para recibir el pozo de algún Pasanaku
+      final turnosPasanaco =
+          await EconomiaRepo.instance.obtenerTurnosPasanacoConductor(idCond);
       _resumenConductor = res;
       _cuotasConductor = lista;
+      _turnosPasanacoConductor = turnosPasanaco;
       _filtrarCuotasConductor(_filtroConductor);
     }
   }
@@ -181,10 +209,19 @@ class _CuotasScreenState extends State<CuotasScreen> {
     _filtroConductor = filtro;
     setState(() {
       _cuotasConductorFiltradas = _cuotasConductor.where((c) {
-        final saldo = (c['saldo'] as num?)?.toDouble() ?? 0.0;
-        if (filtro == 'debo') return saldo > 0.001;
-        if (filtro == 'al_dia') return saldo <= 0.001;
-        return true;
+        final total = (c['total'] as num?)?.toDouble() ?? 0.0;
+        final pagado = (c['pagado'] as num?)?.toDouble() ?? 0.0;
+        final saldoDeuda = (c['saldo'] as num?)?.toDouble() ?? 0.0;
+        final montoHoy = (c['monto_hoy'] as num?)?.toDouble() ?? 0.0;
+        // Se considera completada cuando el conductor ya pagó el 100% de la cuota
+        final estaCompletada = total > 0 && (total - pagado) <= 0.01;
+
+        if (filtro == 'completadas') return estaCompletada;
+        if (filtro == 'debo') {
+          return !estaCompletada && (saldoDeuda > 0.001 || montoHoy > 0.001);
+        }
+        // 'en_curso' (vista principal): quita las ya pagadas al 100% y deja solo las activas
+        return !estaCompletada;
       }).toList();
     });
   }
@@ -365,6 +402,7 @@ class _CuotasScreenState extends State<CuotasScreen> {
     final topPadding = MediaQuery.of(context).padding.top;
 
     return Scaffold(
+      extendBody: true,
       backgroundColor: const Color(0xFFF8FAFC),
       bottomNavigationBar: AppBottomBar(
         currentTab: AppBottomTab.cuotas,
@@ -384,11 +422,6 @@ class _CuotasScreenState extends State<CuotasScreen> {
             Navigator.pushReplacement(
               context,
               MaterialPageRoute(builder: (_) => const AsistenciaScreen()),
-            );
-          } else if (tab == AppBottomTab.vueltas) {
-            Navigator.pushReplacement(
-              context,
-              MaterialPageRoute(builder: (_) => const VueltasScreen()),
             );
           } else if (tab == AppBottomTab.sanciones) {
             Navigator.pushReplacement(
@@ -422,23 +455,25 @@ class _CuotasScreenState extends State<CuotasScreen> {
               ),
             )
           : null,
-      body: RefreshIndicator(
-        onRefresh: _cargarDatos,
-        color: _kVerdeOscuro,
-        child: Column(
-          children: [
-            // 1. ENCABEZADO CURVO VERDE CORPORATIVO
-            _buildEncabezado(topPadding),
+      body: OverlayNotificacionWhatsapp(
+        child: RefreshIndicator(
+          onRefresh: _cargarDatos,
+          color: _kVerdeOscuro,
+          child: Column(
+            children: [
+              // 1. ENCABEZADO CURVO VERDE CORPORATIVO
+              _buildEncabezado(topPadding),
 
-            // 2. CUERPO SEGÚN ROL
-            Expanded(
-              child: _isLoading
-                  ? const Center(
-                      child: CircularProgressIndicator(color: _kVerdeOscuro),
-                    )
-                  : _buildCuerpoSegunRol(),
-            ),
-          ],
+              // 2. CUERPO SEGÚN ROL
+              Expanded(
+                child: _isLoading
+                    ? const Center(
+                        child: CircularProgressIndicator(color: _kVerdeOscuro),
+                      )
+                    : _buildCuerpoSegunRol(),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -489,16 +524,10 @@ class _CuotasScreenState extends State<CuotasScreen> {
               Row(
                 children: [
                   if (_esHacienda) ...[
-                    IconButton(
-                      icon: const Icon(
-                        Icons.insights_rounded,
-                        color: Colors.white,
-                        size: 22,
-                      ),
+                    // Botón destacado con ícono vectorial de Dashboard para hacerlo claramente visible
+                    DashboardHeaderButton(
+                      onTap: _abrirDashboard,
                       tooltip: 'Dashboard Resumen de Cuotas',
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(),
-                      onPressed: _abrirDashboard,
                     ),
                     const SizedBox(width: 10),
                     IconButton(
@@ -522,6 +551,13 @@ class _CuotasScreenState extends State<CuotasScreen> {
                         });
                       },
                     ),
+                    const SizedBox(width: 10),
+                  ],
+
+                  // En modo conductor (o supervisor viendo Mis cuotas): botón de Historial de Pagos al lado del avatar
+                  if ((_esConductor || (_esSupervisor && _tabSupervisor == 0)) &&
+                      _idConductor != null) ...[
+                    _buildBotonHistorialPagos(),
                     const SizedBox(width: 10),
                   ],
 
@@ -576,6 +612,429 @@ class _CuotasScreenState extends State<CuotasScreen> {
           ],
         ],
       ),
+    );
+  }
+
+  /// Botón squircle blanco al lado del avatar para abrir el Historial de Pagos del conductor.
+  Widget _buildBotonHistorialPagos() {
+    return Tooltip(
+      message: 'Historial de pagos',
+      child: Material(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        elevation: 2,
+        shadowColor: Colors.black26,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: _mostrarHistorialPagosConductor,
+          child: const SizedBox(
+            width: 42,
+            height: 42,
+            child: Icon(
+              Icons.receipt_long_rounded,
+              color: _kVerdeOscuro,
+              size: 22,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Muestra un modal completo con todos los pagos realizados por el conductor
+  /// y permite abrir el recibo oficial de cada pago con un toque.
+  Future<void> _mostrarHistorialPagosConductor() async {
+    final idCond = _idConductor;
+    if (idCond == null || idCond.isEmpty) return;
+
+    final db = await DatabaseHelper.instance.database;
+    final pagos = await db.rawQuery('''
+      SELECT p.id_pago, p.id_cuota, p.monto, p.metodo, p.fecha, p.nro_recibo, p.created_at,
+             q.concepto, q.fecha_vencimiento,
+             t.nombre AS tipo_nombre, t.categoria
+      FROM pago p
+      JOIN cuota q ON q.id_cuota = p.id_cuota
+      JOIN tipo_cuota t ON t.id_tipo_cuota = q.id_tipo_cuota
+      WHERE q.id_conductor = ?
+      ORDER BY p.created_at DESC, p.fecha DESC
+    ''', [idCond]);
+
+    if (!mounted) return;
+
+    double totalPagado = 0.0;
+    double totalEfectivo = 0.0;
+    double totalQr = 0.0;
+    for (final p in pagos) {
+      final m = (p['monto'] as num?)?.toDouble() ?? 0.0;
+      final met = (p['metodo']?.toString() ?? 'efectivo').toLowerCase();
+      totalPagado += m;
+      if (met.contains('qr')) {
+        totalQr += m;
+      } else {
+        totalEfectivo += m;
+      }
+    }
+
+    String fmtFecha(String? iso) {
+      if (iso == null || iso.trim().length < 10) return 'Sin fecha';
+      final s = iso.trim().substring(0, 10);
+      final partes = s.split('-');
+      if (partes.length != 3) return s;
+      const meses = [
+        'Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun',
+        'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'
+      ];
+      final mIdx = (int.tryParse(partes[1]) ?? 1).clamp(1, 12) - 1;
+      return '${partes[2]} ${meses[mIdx]} ${partes[0]}';
+    }
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return Container(
+          height: MediaQuery.of(ctx).size.height * 0.84,
+          decoration: const BoxDecoration(
+            color: Color(0xFFF8FAFC),
+            borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+          ),
+          child: Column(
+            children: [
+              const SizedBox(height: 10),
+              Container(
+                width: 44,
+                height: 4.5,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFCBD5E1),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              // Cabecera del modal
+              Container(
+                padding: const EdgeInsets.fromLTRB(20, 14, 12, 12),
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: _kMintBg,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: const Icon(
+                        Icons.receipt_long_rounded,
+                        color: _kVerdeOscuro,
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Historial de Pagos',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w900,
+                              color: Color(0xFF0F172A),
+                            ),
+                          ),
+                          Text(
+                            '${pagos.length} ${pagos.length == 1 ? "pago registrado" : "pagos registrados"} · Toca para ver recibo',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Color(0xFF64748B),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: Color(0xFF64748B),
+                      ),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1, color: Color(0xFFE2E8F0)),
+
+              // Resumen superior de pagos
+              Container(
+                margin: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [_kVerdeOscuro, Color(0xFF064E3B)],
+                  ),
+                  borderRadius: BorderRadius.circular(20),
+                  boxShadow: [
+                    BoxShadow(
+                      color: _kVerdeOscuro.withValues(alpha: 0.22),
+                      blurRadius: 10,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'TOTAL PAGADO',
+                          style: TextStyle(
+                            color: Color(0xFFA7F3D0),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.6,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          formatearBs(totalPagado),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 24,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          'Efectivo: ${formatearBs(totalEfectivo)}',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'QR: ${formatearBs(totalQr)}',
+                          style: const TextStyle(
+                            color: Color(0xFFA7F3D0),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+
+              // Lista de pagos
+              Expanded(
+                child: pagos.isEmpty
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(32),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.receipt_outlined,
+                                size: 54,
+                                color: Colors.grey.shade400,
+                              ),
+                              const SizedBox(height: 12),
+                              const Text(
+                                'Aún no tienes pagos registrados',
+                                style: TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF334155),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              const Text(
+                                'Cuando realices el pago de alguna cuota, aparecerá aquí con su comprobante.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: Color(0xFF64748B),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    : ListView.separated(
+                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
+                        itemCount: pagos.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 10),
+                        itemBuilder: (_, idx) {
+                          final p = pagos[idx];
+                          final idPago = p['id_pago']?.toString();
+                          final idCuota = p['id_cuota']?.toString();
+                          final monto = (p['monto'] as num?)?.toDouble() ?? 0.0;
+                          final metodo =
+                              (p['metodo']?.toString() ?? 'efectivo').toUpperCase();
+                          final esQr = metodo.contains('QR');
+                          final tipoNombre =
+                              p['tipo_nombre']?.toString() ?? 'Cuota';
+                          final concepto = p['concepto']?.toString() ?? '';
+                          final fechaPago =
+                              fmtFecha(p['fecha']?.toString() ?? p['created_at']?.toString());
+                          final nroRecibo = p['nro_recibo']?.toString();
+
+                          return Material(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(16),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(16),
+                              onTap: () async {
+                                final datosRecibo = await EconomiaRepo.instance
+                                    .obtenerDatosReciboPorPago(
+                                  idPago: idPago,
+                                  idCuota: idCuota,
+                                );
+                                if (datosRecibo != null && ctx.mounted) {
+                                  await DialogoReciboModal.mostrar(
+                                    ctx,
+                                    datosRecibo,
+                                  );
+                                }
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: const Color(0xFFE2E8F0),
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      width: 42,
+                                      height: 42,
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFECFDF5),
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                      child: Icon(
+                                        esQr
+                                            ? Icons.qr_code_2_rounded
+                                            : Icons.payments_rounded,
+                                        color: const Color(0xFF059669),
+                                        size: 22,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            tipoNombre,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w800,
+                                              color: Color(0xFF0F172A),
+                                            ),
+                                          ),
+                                          if (concepto.isNotEmpty &&
+                                              concepto.toLowerCase() !=
+                                                  tipoNombre.toLowerCase()) ...[
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              concepto,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontSize: 12,
+                                                color: Color(0xFF475569),
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ],
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            '$fechaPago · $metodo${nroRecibo != null && nroRecibo.isNotEmpty ? " · Recibo $nroRecibo" : ""}',
+                                            style: const TextStyle(
+                                              fontSize: 11.5,
+                                              color: Color(0xFF64748B),
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.end,
+                                      children: [
+                                        Text(
+                                          formatearBs(monto),
+                                          style: const TextStyle(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.w900,
+                                            color: Color(0xFF059669),
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: _kMintBg,
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                          ),
+                                          child: const Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.visibility_outlined,
+                                                size: 12,
+                                                color: _kVerdeOscuro,
+                                              ),
+                                              SizedBox(width: 3),
+                                              Text(
+                                                'Recibo',
+                                                style: TextStyle(
+                                                  fontSize: 10.5,
+                                                  fontWeight: FontWeight.w800,
+                                                  color: _kVerdeOscuro,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -658,7 +1117,7 @@ class _CuotasScreenState extends State<CuotasScreen> {
                 value: 'dashboard',
                 child: Row(
                   children: [
-                    Icon(Icons.insights_rounded, color: _kVerdeOscuro, size: 20),
+                    DashboardIcon(size: 22),
                     SizedBox(width: 8),
                     Text('Dashboard Resumen de Cuotas'),
                   ],
@@ -817,9 +1276,12 @@ class _CuotasScreenState extends State<CuotasScreen> {
         // 1. TARJETA "DEBES EN TOTAL"
         _buildCardDebesEnTotal(),
 
+        // 1.5 RECORDATORIO DESTACADO SI ES EL TURNO DEL CONDUCTOR EN ALGÚN PASANAKU
+        ..._buildRecordatoriosTurnoPasanaco(),
+
         const SizedBox(height: 6),
 
-        // 2. PÍLDORAS FILTRO: [Todas] [Debo] [Al día]
+        // 2. PÍLDORAS FILTRO: [En curso] [Debo] [Completadas]
         _buildFiltrosConductor(),
 
         const SizedBox(height: 10),
@@ -839,8 +1301,10 @@ class _CuotasScreenState extends State<CuotasScreen> {
                   const SizedBox(height: 8),
                   Text(
                     _filtroConductor == 'debo'
-                        ? '¡No tienes ninguna cuota pendiente!'
-                        : 'No se encontraron cuotas para este filtro.',
+                        ? '¡No tienes ninguna deuda atrasada!'
+                        : (_filtroConductor == 'completadas'
+                            ? 'Aún no tienes cuotas pagadas al 100%.'
+                            : '¡No tienes cuotas activas en curso!'),
                     style: const TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
@@ -868,7 +1332,17 @@ class _CuotasScreenState extends State<CuotasScreen> {
         (_resumenConductor['cuotas_pendientes'] as num?)?.toInt() ?? 0;
     final vencidas =
         (_resumenConductor['vencidas'] as num?)?.toInt() ?? 0;
-    final alDia = debe <= 0.001;
+    final vencenHoy =
+        (_resumenConductor['vencen_hoy'] as num?)?.toInt() ?? 0;
+    final montoHoy =
+        (_resumenConductor['monto_hoy'] as num?)?.toDouble() ?? 0.0;
+    // Cuotas con fecha futura (> hoy) que todavía no vencen ni cuentan como deuda
+    final programadas =
+        (_resumenConductor['programadas'] as num?)?.toInt() ?? 0;
+    final totalExigibleAhora = debe + montoHoy;
+    final hayAtraso = debe > 0.001 || vencidas > 0;
+    final hayPagoHoy = vencenHoy > 0 || montoHoy > 0.001;
+    final alDia = !hayAtraso && !hayPagoHoy;
 
     return Container(
       width: double.infinity,
@@ -876,11 +1350,9 @@ class _CuotasScreenState extends State<CuotasScreen> {
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         gradient: LinearGradient(
-          colors: alDia
-              ? [const Color(0xFF02634C), const Color(0xFF047857)]
-              : (vencidas > 0
-                  ? [const Color(0xFF991B1B), const Color(0xFFB91C1C)]
-                  : [const Color(0xFF02634C), const Color(0xFF065F46)]),
+          colors: hayAtraso
+              ? [const Color(0xFF991B1B), const Color(0xFFB91C1C)]
+              : [const Color(0xFF02634C), const Color(0xFF047857)],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
@@ -900,26 +1372,30 @@ class _CuotasScreenState extends State<CuotasScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                'Debes en total',
+                hayAtraso
+                    ? (hayPagoHoy ? 'Por pagar ahora (atraso + hoy)' : 'Debes en total')
+                    : (hayPagoHoy ? 'Toca pagar hoy' : 'Debes en total'),
                 style: TextStyle(
-                  color: Colors.white.withOpacity(0.9),
+                  color: Colors.white.withOpacity(0.92),
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
-                  letterSpacing: 0.5,
+                  letterSpacing: 0.4,
                 ),
               ),
               Icon(
                 alDia
                     ? Icons.check_circle_outline_rounded
-                    : Icons.info_outline_rounded,
-                color: Colors.white.withOpacity(0.85),
+                    : (hayAtraso
+                        ? Icons.warning_amber_rounded
+                        : Icons.notifications_active_rounded),
+                color: Colors.white.withOpacity(0.9),
                 size: 20,
               ),
             ],
           ),
           const SizedBox(height: 6),
           Text(
-            formatearBs(debe),
+            formatearBs(totalExigibleAhora),
             style: const TextStyle(
               color: Colors.white,
               fontSize: 30,
@@ -932,24 +1408,23 @@ class _CuotasScreenState extends State<CuotasScreen> {
             spacing: 8,
             runSpacing: 6,
             children: [
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.18),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Text(
-                  alDia
-                      ? 'Al día con todas las cuotas'
-                      : '$pendientes cuota(s) pendiente(s)',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.bold,
+              if (alDia)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.18),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: const Text(
+                    'Al día (sin pagos pendientes hoy)',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
-              ),
               if (vencidas > 0)
                 Container(
                   padding:
@@ -965,7 +1440,7 @@ class _CuotasScreenState extends State<CuotasScreen> {
                           size: 14, color: Color(0xFFDC2626)),
                       const SizedBox(width: 4),
                       Text(
-                        '$vencidas vencida(s)',
+                        '$vencidas atrasada(s)',
                         style: const TextStyle(
                           color: Color(0xFFDC2626),
                           fontSize: 11.5,
@@ -973,6 +1448,66 @@ class _CuotasScreenState extends State<CuotasScreen> {
                         ),
                       ),
                     ],
+                  ),
+                )
+              else if (pendientes > 0)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.18),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    '$pendientes cuota(s) por pagar',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              if (hayPagoHoy)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFFBEB),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.notifications_active_rounded,
+                          size: 14, color: Color(0xFFD97706)),
+                      const SizedBox(width: 4),
+                      Text(
+                        '$vencenHoy para pagar hoy (${formatearBs(montoHoy)})',
+                        style: const TextStyle(
+                          color: Color(0xFFB45309),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              // Muestra cuántas cuotas futuras están programadas sin contarlas como deuda
+              if (programadas > 0)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.16),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    '$programadas programada(s)',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
             ],
@@ -983,15 +1518,27 @@ class _CuotasScreenState extends State<CuotasScreen> {
   }
 
   Widget _buildFiltrosConductor() {
+    // Contamos cuántas cuotas ya están pagadas al 100% para mostrarlas en la pestaña "Completadas"
+    final cantCompletadas = _cuotasConductor.where((c) {
+      final total = (c['total'] as num?)?.toDouble() ?? 0.0;
+      final pagado = (c['pagado'] as num?)?.toDouble() ?? 0.0;
+      return total > 0 && (total - pagado) <= 0.01;
+    }).length;
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Row(
         children: [
-          _buildPildoraFiltroConductor('todas', 'Todas'),
+          _buildPildoraFiltroConductor('en_curso', 'En curso'),
           const SizedBox(width: 8),
           _buildPildoraFiltroConductor('debo', 'Debo'),
           const SizedBox(width: 8),
-          _buildPildoraFiltroConductor('al_dia', 'Al día'),
+          _buildPildoraFiltroConductor(
+            'completadas',
+            cantCompletadas > 0
+                ? 'Completadas ($cantCompletadas)'
+                : 'Completadas',
+          ),
         ],
       ),
     );
@@ -1024,17 +1571,301 @@ class _CuotasScreenState extends State<CuotasScreen> {
     );
   }
 
+  /// Genera tarjetas de recordatorio destacadas cuando al conductor actual le toca
+  /// recibir el pozo de un Pasanaku en la semana en curso (o el día de hoy).
+  List<Widget> _buildRecordatoriosTurnoPasanaco() {
+    final actuales = _turnosPasanacoConductor
+        .where((t) => t['es_turno_actual'] == true)
+        .toList();
+    if (actuales.isEmpty) return const [];
+
+    return actuales.map((t) {
+      final nombrePas = t['pasanaco_nombre']?.toString() ?? 'Pasanaku';
+      final nroRonda = (t['numero_ronda'] as num?)?.toInt() ?? 1;
+      final montoPozo = (t['monto_total'] as num?)?.toDouble() ?? 0.0;
+      final recaudado = (t['recaudado'] as num?)?.toDouble() ?? 0.0;
+      final esDiaEntrega = t['es_dia_entrega'] == true;
+      final fechaEntregaFmt = _formatearFechaCortaIso(
+        (t['fecha_entrega_programada'] ?? t['fecha_limite'])?.toString(),
+      );
+      final idPasanaco = t['id_pasanaco']?.toString() ?? '';
+
+      return Container(
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            colors: [Color(0xFFFFFBEB), Color(0xFFFEF3C7)],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: const Color(0xFFF59E0B),
+            width: 1.4,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0xFFF59E0B).withOpacity(0.14),
+              blurRadius: 10,
+              offset: const Offset(0, 3),
+            ),
+          ],
+        ),
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(20),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: idPasanaco.isEmpty
+                ? null
+                : () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => PasanacoDetalleScreen(
+                          idPasanaco: idPasanaco,
+                          puedeEditar: false,
+                        ),
+                      ),
+                    );
+                  },
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF59E0B),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: const Icon(
+                      Icons.redeem_rounded,
+                      color: Colors.white,
+                      size: 24,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                esDiaEntrega
+                                    ? '¡Hoy recoges tu Pasanaku!'
+                                    : '¡Es tu turno de recibir el Pasanaku!',
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w900,
+                                  color: Color(0xFF92400E),
+                                ),
+                              ),
+                            ),
+                            const Icon(
+                              Icons.arrow_forward_ios_rounded,
+                              size: 13,
+                              color: Color(0xFFB45309),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '$nombrePas • Ronda #$nroRonda',
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF78350F),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: _kVerdeOscuro,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                'Pozo: ${formatearBs(montoPozo)}',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                            if (fechaEntregaFmt.isNotEmpty)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: const Color(0xFFFCD34D),
+                                  ),
+                                ),
+                                child: Text(
+                                  esDiaEntrega
+                                      ? 'Entrega: Hoy'
+                                      : 'Recoges el: $fechaEntregaFmt',
+                                  style: const TextStyle(
+                                    color: Color(0xFF92400E),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Recaudado hasta ahora: ${formatearBs(recaudado)} de ${formatearBs(montoPozo)}',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: Color(0xFF78350F),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }).toList();
+  }
+
+  String _formatearFechaCortaIso(String? iso) {
+    if (iso == null || iso.length < 10) return '';
+    final p = iso.substring(0, 10).split('-');
+    if (p.length != 3) return iso;
+    return '${p[2]}/${p[1]}/${p[0]}';
+  }
+
+  int? _diasHastaFechaIso(String? iso) {
+    if (iso == null || iso.trim().length < 10) return null;
+    final p = iso.trim().substring(0, 10).split('-');
+    if (p.length != 3) return null;
+    final y = int.tryParse(p[0]);
+    final m = int.tryParse(p[1]);
+    final d = int.tryParse(p[2]);
+    if (y == null || m == null || d == null) return null;
+    final ahora = DateTime.now();
+    final hoy = DateTime(ahora.year, ahora.month, ahora.day);
+    final objetivo = DateTime(y, m, d);
+    return objetivo.difference(hoy).inDays;
+  }
+
   Widget _buildCardCuotaConductor(Map<String, dynamic> c) {
     final nombre = c['nombre']?.toString() ?? 'Cuota';
     final categoria = c['categoria']?.toString();
     final total = (c['total'] as num?)?.toDouble() ?? 0.0;
     final pagado = (c['pagado'] as num?)?.toDouble() ?? 0.0;
-    final saldo = (c['saldo'] as num?)?.toDouble() ?? 0.0;
+    // saldo = solo deuda atrasada (fechas < hoy o multas inmediatas)
+    final debeActual = (c['saldo'] as num?)?.toDouble() ?? 0.0;
     final vencidas = (c['vencidas'] as num?)?.toInt() ?? 0;
+    final vencenHoy = (c['vencen_hoy'] as num?)?.toInt() ?? 0;
+    final montoHoy = (c['monto_hoy'] as num?)?.toDouble() ?? 0.0;
+    final proximaFechaIso = c['proxima_fecha']?.toString();
+    final proximaFecha = _formatearFechaCortaIso(proximaFechaIso);
+    final diasHastaProxima = _diasHastaFechaIso(proximaFechaIso);
     final porcentaje = total > 0 ? (pagado / total).clamp(0.0, 1.0) : 1.0;
-    final alDia = saldo <= 0.001;
+    final completamentePagado = total > 0 && (total - pagado) <= 0.01;
+    final tieneDeuda = debeActual > 0.001;
+    final tocaPagarHoy = !completamentePagado && (vencenHoy > 0 || montoHoy > 0.001);
+    final porPagarPronto = !completamentePagado &&
+        !tieneDeuda &&
+        !tocaPagarHoy &&
+        diasHastaProxima != null &&
+        diasHastaProxima >= 1 &&
+        diasHastaProxima <= 3;
 
     final icono = _iconoCategoria(categoria, nombre);
+
+    // Buscamos si esta cuota pertenece a un Pasanaku donde el conductor tiene turno pendiente
+    final idTipoStr = c['id_tipo_cuota']?.toString() ?? '';
+    Map<String, dynamic>? turnoPasanaco;
+    for (final t in _turnosPasanacoConductor) {
+      if (t['id_tipo_cuota']?.toString() == idTipoStr) {
+        turnoPasanaco = t;
+        break;
+      }
+    }
+    final esTurnoPasanacoActual = turnoPasanaco?['es_turno_actual'] == true;
+    final fechaEntregaTurno = turnoPasanaco != null
+        ? _formatearFechaCortaIso(
+            (turnoPasanaco['fecha_entrega_programada'] ??
+                    turnoPasanaco['fecha_limite'])
+                ?.toString(),
+          )
+        : '';
+
+    final Color colorBordeCard;
+    final double anchoBordeCard;
+    final Color bgIcono;
+    final Color fgIcono;
+    final Color colorEstadoTexto;
+    final String textoEstado;
+
+    if (completamentePagado) {
+      colorBordeCard = const Color(0xFFA8E6C8);
+      anchoBordeCard = 1.3;
+      bgIcono = _kMintBg;
+      fgIcono = _kVerdeOscuro;
+      colorEstadoTexto = const Color(0xFF059669);
+      textoEstado = '${formatearBs(total)} - PAGADO';
+    } else if (tieneDeuda) {
+      colorBordeCard = const Color(0xFFFECACA);
+      anchoBordeCard = 1.5;
+      bgIcono = const Color(0xFFFEF2F2);
+      fgIcono = const Color(0xFFDC2626);
+      colorEstadoTexto = const Color(0xFFDC2626);
+      textoEstado = tocaPagarHoy
+          ? 'Debes: ${formatearBs(debeActual)} · Hoy: ${formatearBs(montoHoy)}'
+          : 'Debes: ${formatearBs(debeActual)}';
+    } else if (tocaPagarHoy) {
+      colorBordeCard = const Color(0xFFA8E6C8);
+      anchoBordeCard = 1.4;
+      bgIcono = _kMintBg;
+      fgIcono = _kVerdeOscuro;
+      colorEstadoTexto = const Color(0xFF059669);
+      textoEstado = 'Toca pagar hoy: ${formatearBs(montoHoy)}';
+    } else if (porPagarPronto) {
+      colorBordeCard = const Color(0xFFA8E6C8);
+      anchoBordeCard = 1.3;
+      bgIcono = _kMintBg;
+      fgIcono = _kVerdeOscuro;
+      colorEstadoTexto = const Color(0xFF059669);
+      textoEstado = diasHastaProxima == 1
+          ? 'Por pagar mañana · $proximaFecha'
+          : 'Por pagar en $diasHastaProxima días · $proximaFecha';
+    } else {
+      colorBordeCard = const Color(0xFFA8E6C8);
+      anchoBordeCard = 1.3;
+      bgIcono = _kMintBg;
+      fgIcono = _kVerdeOscuro;
+      colorEstadoTexto = const Color(0xFF059669);
+      textoEstado = proximaFecha.isNotEmpty
+          ? 'Al día · Próx. pago: $proximaFecha'
+          : 'Al día (sin deuda)';
+    }
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -1042,10 +1873,8 @@ class _CuotasScreenState extends State<CuotasScreen> {
         color: Colors.white,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: vencidas > 0
-              ? const Color(0xFFFECACA)
-              : const Color(0xFFE2E8F0),
-          width: vencidas > 0 ? 1.4 : 1.0,
+          color: colorBordeCard,
+          width: anchoBordeCard,
         ),
         boxShadow: [
           BoxShadow(
@@ -1087,20 +1916,12 @@ class _CuotasScreenState extends State<CuotasScreen> {
                       width: 42,
                       height: 42,
                       decoration: BoxDecoration(
-                        color: alDia
-                            ? _kMintBg
-                            : (vencidas > 0
-                                ? const Color(0xFFFEF2F2)
-                                : _kMintBg),
+                        color: bgIcono,
                         shape: BoxShape.circle,
                       ),
                       child: Icon(
                         icono,
-                        color: alDia
-                            ? _kVerdeOscuro
-                            : (vencidas > 0
-                                ? const Color(0xFFDC2626)
-                                : _kVerdeOscuro),
+                        color: fgIcono,
                         size: 22,
                       ),
                     ),
@@ -1120,15 +1941,11 @@ class _CuotasScreenState extends State<CuotasScreen> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            alDia
-                                ? '${formatearBs(total)} - PAGADO'
-                                : 'Debes: ${formatearBs(saldo)}',
+                            textoEstado,
                             style: TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w800,
-                              color: alDia
-                                  ? const Color(0xFF059669)
-                                  : const Color(0xFFDC2626),
+                              color: colorEstadoTexto,
                             ),
                           ),
                         ],
@@ -1141,6 +1958,56 @@ class _CuotasScreenState extends State<CuotasScreen> {
                     ),
                   ],
                 ),
+                // Etiqueta de recordatorio de turno directamente sobre la tarjeta del Pasanaku
+                if (turnoPasanaco != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: esTurnoPasanacoActual
+                          ? const Color(0xFFFEF3C7)
+                          : const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: esTurnoPasanacoActual
+                            ? const Color(0xFFF59E0B)
+                            : const Color(0xFFE2E8F0),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          esTurnoPasanacoActual
+                              ? Icons.redeem_rounded
+                              : Icons.event_note_rounded,
+                          size: 15,
+                          color: esTurnoPasanacoActual
+                              ? const Color(0xFFB45309)
+                              : const Color(0xFF475569),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            esTurnoPasanacoActual
+                                ? '¡ES TU TURNO! Recoges ${formatearBs((turnoPasanaco['monto_total'] as num?)?.toDouble() ?? 0.0)} el $fechaEntregaTurno'
+                                : 'Tu turno: Ronda #${turnoPasanaco['numero_ronda']} · Recoges el $fechaEntregaTurno',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: esTurnoPasanacoActual
+                                  ? FontWeight.w800
+                                  : FontWeight.w600,
+                              color: esTurnoPasanacoActual
+                                  ? const Color(0xFF92400E)
+                                  : const Color(0xFF475569),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 ClipRRect(
                   borderRadius: BorderRadius.circular(4),
@@ -1148,7 +2015,11 @@ class _CuotasScreenState extends State<CuotasScreen> {
                     value: porcentaje,
                     minHeight: 5,
                     backgroundColor: const Color(0xFFF1F5F9),
-                    color: alDia ? const Color(0xFF059669) : _kVerdeOscuro,
+                    color: tieneDeuda
+                        ? const Color(0xFFDC2626)
+                        : (completamentePagado
+                            ? const Color(0xFF059669)
+                            : _kVerdeOscuro),
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -1181,7 +2052,7 @@ class _CuotasScreenState extends State<CuotasScreen> {
                             ),
                             const SizedBox(width: 4),
                             Text(
-                              '$vencidas vencida(s)',
+                              '$vencidas atrasada(s)',
                               style: const TextStyle(
                                 fontSize: 10.5,
                                 fontWeight: FontWeight.w800,
@@ -1191,20 +2062,95 @@ class _CuotasScreenState extends State<CuotasScreen> {
                           ],
                         ),
                       )
-                    else if (!alDia)
+                    else if (tieneDeuda)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEF2F2),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Text(
+                          'DEBE',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFFDC2626),
+                          ),
+                        ),
+                      )
+                    else if (tocaPagarHoy)
                       Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 8, vertical: 3),
                         decoration: BoxDecoration(
                           color: const Color(0xFFFEF3C7),
                           borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: const Color(0xFFF59E0B)),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.notifications_active_rounded,
+                              size: 12.5,
+                              color: Color(0xFFB45309),
+                            ),
+                            SizedBox(width: 4),
+                            Text(
+                              'PAGAR HOY',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFFB45309),
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (porPagarPronto)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF1F5F9),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: const Color(0xFFCBD5E1)),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.schedule_rounded,
+                              size: 12.5,
+                              color: Color(0xFF475569),
+                            ),
+                            SizedBox(width: 4),
+                            Text(
+                              'POR PAGAR',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFF475569),
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (!completamentePagado)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: _kMintBg,
+                          borderRadius: BorderRadius.circular(6),
                         ),
                         child: const Text(
-                          'PENDIENTE',
+                          'AL DÍA',
                           style: TextStyle(
                             fontSize: 10.5,
                             fontWeight: FontWeight.w800,
-                            color: Color(0xFFB45309),
+                            color: _kVerdeOscuro,
                           ),
                         ),
                       )
@@ -1217,7 +2163,7 @@ class _CuotasScreenState extends State<CuotasScreen> {
                           borderRadius: BorderRadius.circular(6),
                         ),
                         child: const Text(
-                          'AL DÍA',
+                          'PAGADO',
                           style: TextStyle(
                             fontSize: 10.5,
                             fontWeight: FontWeight.w800,
@@ -1237,7 +2183,7 @@ class _CuotasScreenState extends State<CuotasScreen> {
 
   Widget _buildAvisoHacienda() {
     return Container(
-      margin: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 120),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
         color: const Color(0xFFF1F5F9),
@@ -1344,7 +2290,7 @@ class _CuotasScreenState extends State<CuotasScreen> {
           ..._choferesSupervisorFiltrados
               .map((c) => _buildItemChoferSupervisor(c)),
 
-        const SizedBox(height: 24),
+        const SizedBox(height: 120),
       ],
     );
   }
@@ -1831,17 +2777,23 @@ class _CuotasScreenState extends State<CuotasScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                 child: Row(
                   children: [
+                    // Ícono de Dashboard en contenedor blanco para destacar sobre la tarjeta verde
                     Container(
-                      width: 44,
-                      height: 44,
+                      width: 46,
+                      height: 46,
                       decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.18),
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      child: const Icon(
-                        Icons.auto_graph_rounded,
                         color: Colors.white,
-                        size: 24,
+                        borderRadius: BorderRadius.circular(14),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withOpacity(0.10),
+                            blurRadius: 6,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
+                      ),
+                      child: const Center(
+                        child: DashboardIcon(size: 30),
                       ),
                     ),
                     const SizedBox(width: 14),
@@ -1897,18 +2849,33 @@ class _CuotasScreenState extends State<CuotasScreen> {
             ),
           ),
 
-        // 2. PÍLDORAS FILTRO: [Todas] [En cobro] [Completadas]
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-          child: Row(
-            children: [
-              _buildPildoraFiltroHacienda('todas', 'Todas'),
-              const SizedBox(width: 8),
-              _buildPildoraFiltroHacienda('en_cobro', 'En cobro'),
-              const SizedBox(width: 8),
-              _buildPildoraFiltroHacienda('completada', 'Completadas'),
-            ],
-          ),
+        // 2. PÍLDORAS FILTRO: [En cobro] [Completadas (N)] [Todas]
+        // (Por defecto inicia en "En cobro" para que las cuotas 100% pagadas pasen a "Completadas")
+        Builder(
+          builder: (_) {
+            final cantCompletadas = _cuotasHacienda.where((c) {
+              final est =
+                  c['estado_calculado']?.toString().toLowerCase() ?? '';
+              return est == 'completada';
+            }).length;
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Row(
+                children: [
+                  _buildPildoraFiltroHacienda('en_cobro', 'En cobro'),
+                  const SizedBox(width: 8),
+                  _buildPildoraFiltroHacienda(
+                    'completada',
+                    cantCompletadas > 0
+                        ? 'Completadas ($cantCompletadas)'
+                        : 'Completadas',
+                  ),
+                  const SizedBox(width: 8),
+                  _buildPildoraFiltroHacienda('todas', 'Todas'),
+                ],
+              ),
+            );
+          },
         ),
 
         const SizedBox(height: 8),
@@ -1971,7 +2938,7 @@ class _CuotasScreenState extends State<CuotasScreen> {
             );
           }),
 
-        const SizedBox(height: 80),
+        const SizedBox(height: 140),
       ],
     );
   }

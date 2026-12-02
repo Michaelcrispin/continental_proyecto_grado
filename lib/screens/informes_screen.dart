@@ -141,7 +141,7 @@ class _InformesScreenState extends State<InformesScreen> {
                     color: _kVerdeContinental,
                     child: SingleChildScrollView(
                       physics: const AlwaysScrollableScrollPhysics(
-                        parent: BouncingScrollPhysics(),
+                        parent: ClampingScrollPhysics(),
                       ),
                       padding: const EdgeInsets.fromLTRB(16, 14, 16, 30),
                       child: Column(
@@ -307,8 +307,8 @@ class _InformesScreenState extends State<InformesScreen> {
                                       Expanded(
                                         child: Text(
                                           _tardanzasDetalle.isEmpty
-                                              ? 'Puntualidad en la Jornada (Sin tardanzas)'
-                                              : 'Conductores que Llegaron Tarde (> 08:00 AM)',
+                                              ? 'Puntualidad en la Jornada'
+                                              : 'Conductores que Llegaron Tarde',
                                           style: const TextStyle(
                                             color: Colors.white,
                                             fontWeight: FontWeight.w800,

@@ -313,7 +313,7 @@ class _EstadoCuentaScreenState extends State<EstadoCuentaScreen>
 
     return ListView.separated(
       padding: const EdgeInsets.all(16),
-      physics: const BouncingScrollPhysics(),
+      physics: const ClampingScrollPhysics(),
       itemCount: cuotas.length,
       separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemBuilder: (ctx, index) {
@@ -478,7 +478,7 @@ class _EstadoCuentaScreenState extends State<EstadoCuentaScreen>
 
     return ListView.separated(
       padding: const EdgeInsets.all(16),
-      physics: const BouncingScrollPhysics(),
+      physics: const ClampingScrollPhysics(),
       itemCount: pagos.length,
       separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemBuilder: (ctx, index) {

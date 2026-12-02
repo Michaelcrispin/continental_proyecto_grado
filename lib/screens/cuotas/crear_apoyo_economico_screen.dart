@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../core/formato_moneda.dart';
 import '../../services/economia_repo.dart';
 import '../../services/sesion_service.dart';
@@ -27,9 +28,16 @@ class _CrearApoyoEconomicoScreenState extends State<CrearApoyoEconomicoScreen> {
   late final TextEditingController _motivoCtrl;
   late final TextEditingController _importeCtrl;
 
-  String _modalidad = 'voluntaria'; // 'voluntaria' | 'obligatoria'
+  // Modalidad fija en 'obligatoria': se eliminó la opción "Voluntaria" para simplificar
+  // la recaudación y evitar confusión en el control de aportes del sindicato.
+  static const String _modalidadFija = 'obligatoria';
+
+  // Botones rápidos de montos sugeridos en Bolivianos (igual al diseño de Multas en Reuniones)
+  static const List<double> _montosSugeridos = [20, 30, 50, 100];
+
+  // Tope máximo de Bs. 100 por conductor en Ayuda Económica (acorde al ingreso diario del chofer)
+  static const double _montoMaximoBs = 100.0;
   Map<String, dynamic>? _beneficiario;
-  DateTime? _fechaLimite;
 
   List<Map<String, dynamic>> _conductoresActivos = [];
   Set<String> _idsConductoresAportantes = {};
@@ -43,14 +51,7 @@ class _CrearApoyoEconomicoScreenState extends State<CrearApoyoEconomicoScreen> {
     _motivoCtrl = TextEditingController();
     _importeCtrl = TextEditingController();
 
-    // Fecha límite por defecto: 15 días a partir de hoy
-    final now = DateTime.now();
-    _fechaLimite = DateTime(
-      now.year,
-      now.month,
-      now.day,
-    ).add(const Duration(days: 15));
-
+    // El Apoyo Económico se cobra el mismo día (sin fecha límite futura)
     _cargarConductores();
   }
 
@@ -122,38 +123,6 @@ class _CrearApoyoEconomicoScreenState extends State<CrearApoyoEconomicoScreen> {
     }
   }
 
-  Future<void> _seleccionarFechaLimite() async {
-    final now = DateTime.now();
-    final inicial = _fechaLimite ?? now.add(const Duration(days: 15));
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: inicial.isBefore(now) ? now : inicial,
-      firstDate: now,
-      lastDate: DateTime(2035),
-      builder: (context, child) => Theme(
-        data: Theme.of(context).copyWith(
-          colorScheme: const ColorScheme.light(
-            primary: _kVerdeOscuro,
-            onPrimary: Colors.white,
-            onSurface: _kVerdeOscuro,
-          ),
-        ),
-        child: child ?? const SizedBox(),
-      ),
-    );
-    if (picked != null && mounted) {
-      setState(() => _fechaLimite = picked);
-    }
-  }
-
-  String _formatearFecha(DateTime? fecha) {
-    if (fecha == null) return 'Sin límite';
-    final dia = fecha.day.toString().padLeft(2, '0');
-    final mes = fecha.month.toString().padLeft(2, '0');
-    final anio = fecha.year.toString();
-    return '$dia/$mes/$anio';
-  }
-
   Future<void> _guardar() async {
     if (!_formKey.currentState!.validate()) return;
 
@@ -170,6 +139,12 @@ class _CrearApoyoEconomicoScreenState extends State<CrearApoyoEconomicoScreen> {
 
     if (importe < 1) {
       _mostrarSnack('El importe mínimo por conductor es Bs. 1.');
+      return;
+    }
+
+    // Validación de tope máximo permitido en Ayuda Económica (máximo Bs. 100 por conductor)
+    if (importe > _montoMaximoBs) {
+      _mostrarSnack('El importe máximo permitido por conductor es Bs. 100.');
       return;
     }
 
@@ -193,11 +168,12 @@ class _CrearApoyoEconomicoScreenState extends State<CrearApoyoEconomicoScreen> {
       await EconomiaRepo.instance.crearApoyoEconomico(
         nombre: nombre,
         motivo: motivo,
-        modalidad: _modalidad,
+        modalidad: _modalidadFija, // Siempre se guarda como obligatoria para los aportantes
         idConductorBeneficiario: idBeneficiario,
         nombreBeneficiario: nombreBeneficiario,
         importePorChofer: importe,
-        fechaLimite: _fechaLimite,
+        // Sin fecha límite futura: el apoyo económico es de cobro inmediato el mismo día
+        fechaLimite: null,
         idsAportantes: aportantesFinales,
         idUsuario: idUsuario,
       );
@@ -246,7 +222,7 @@ class _CrearApoyoEconomicoScreenState extends State<CrearApoyoEconomicoScreen> {
             child: Form(
               key: _formKey,
               child: ListView(
-                physics: const BouncingScrollPhysics(),
+                physics: const ClampingScrollPhysics(),
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
                 children: [
                   // TÍTULO Y DESCRIPCIÓN DE LA CATEGORÍA
@@ -389,57 +365,121 @@ class _CrearApoyoEconomicoScreenState extends State<CrearApoyoEconomicoScreen> {
 
                   const SizedBox(height: 14),
 
-                  // TARJETA 3: IMPORTE POR CONDUCTOR
+                  // TARJETA 3: IMPORTE POR CONDUCTOR (con botones rápidos y tope máximo de Bs. 100)
                   _buildCardContainer(
-                    icono: Icons.attach_money_rounded,
+                    icono: Icons.payments_rounded,
                     titulo: 'Importe por Conductor',
                     subtitulo:
-                        'Monto fijo en Bolivianos (Bs.) que aportará cada chofer',
-                    child: _buildInputContainer(
-                      child: Row(
-                        children: [
-                          const Text(
-                            'Bs.   ',
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w800,
-                              color: _kVerdeOscuro,
-                            ),
-                          ),
-                          Expanded(
-                            child: TextFormField(
-                              controller: _importeCtrl,
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                    decimal: true,
+                        'Monto fijo en Bolivianos por chofer (máximo Bs. 100)',
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // Botones rápidos para seleccionar el monto con un solo toque
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          physics: const ClampingScrollPhysics(),
+                          child: Row(
+                            children: _montosSugeridos.map((m) {
+                              final sel = (importe == m);
+                              return Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: InkWell(
+                                  onTap: () => setState(
+                                    // Se guarda como número entero sin decimales (.00)
+                                    () => _importeCtrl.text =
+                                        m.toInt().toString(),
                                   ),
-                              onChanged: (_) => setState(() {}),
-                              decoration: const InputDecoration(
-                                hintText: 'Ej. 20',
-                                hintStyle: TextStyle(
-                                  color: Color(0xFF94A3B8),
-                                  fontSize: 14,
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 7,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: sel
+                                          ? _kMintBg
+                                          : const Color(0xFFF1F5F9),
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: sel
+                                            ? _kVerdeOscuro
+                                            : const Color(0xFFE2E8F0),
+                                        width: sel ? 1.5 : 1.0,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      'Bs. ${m.toInt()}',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: sel
+                                            ? FontWeight.bold
+                                            : FontWeight.w600,
+                                        color: sel
+                                            ? _kVerdeOscuro
+                                            : const Color(0xFF475569),
+                                      ),
+                                    ),
+                                  ),
                                 ),
-                                border: InputBorder.none,
-                                isDense: true,
-                                contentPadding: EdgeInsets.symmetric(
-                                  vertical: 10,
+                              );
+                            }).toList(),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        // Campo para escribir también cualquier monto personalizado
+                        _buildInputContainer(
+                          child: Row(
+                            children: [
+                              const Text(
+                                'Bs.   ',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                  color: _kVerdeOscuro,
                                 ),
                               ),
-                              validator: (value) {
-                                if (value == null || value.trim().isEmpty) {
-                                  return 'Ingresa el monto';
-                                }
-                                final n = double.tryParse(value);
-                                if (n == null || n < 1) {
-                                  return 'El mínimo es Bs. 1';
-                                }
-                                return null;
-                              },
-                            ),
+                              Expanded(
+                                child: TextFormField(
+                                  controller: _importeCtrl,
+                                  keyboardType: TextInputType.number,
+                                  // Solo permite números enteros de hasta 3 dígitos (límite máx. 100)
+                                  inputFormatters: [
+                                    FilteringTextInputFormatter.digitsOnly,
+                                    LengthLimitingTextInputFormatter(3),
+                                  ],
+                                  onChanged: (_) => setState(() {}),
+                                  decoration: const InputDecoration(
+                                    hintText: '50', // Monto entero sin decimales
+                                    hintStyle: TextStyle(
+                                      color: Color(0xFF94A3B8),
+                                      fontSize: 14,
+                                    ),
+                                    border: InputBorder.none,
+                                    isDense: true,
+                                    contentPadding: EdgeInsets.symmetric(
+                                      vertical: 10,
+                                    ),
+                                  ),
+                                  validator: (value) {
+                                    if (value == null || value.trim().isEmpty) {
+                                      return 'Ingresa el monto';
+                                    }
+                                    final n = double.tryParse(value);
+                                    if (n == null || n < 1) {
+                                      return 'El mínimo es Bs. 1';
+                                    }
+                                    // Impide registrar aportes mayores a Bs. 100 en Ayuda Económica
+                                    if (n > _montoMaximoBs) {
+                                      return 'El máximo permitido es Bs. 100';
+                                    }
+                                    return null;
+                                  },
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
 
@@ -478,88 +518,8 @@ class _CrearApoyoEconomicoScreenState extends State<CrearApoyoEconomicoScreen> {
 
                   const SizedBox(height: 14),
 
-                  // TARJETA 5: MODALIDAD Y PLAZO
-                  _buildCardContainer(
-                    icono: Icons.event_available_rounded,
-                    titulo: 'Modalidad y Plazo',
-                    subtitulo:
-                        'Tipo de recaudación y fecha límite para aportar',
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // Radio buttons: Voluntaria / Obligatoria
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _buildRadioCard(
-                                titulo: 'Voluntaria',
-                                subtitulo: 'Aporte libre',
-                                seleccionado: _modalidad == 'voluntaria',
-                                onTap: () =>
-                                    setState(() => _modalidad = 'voluntaria'),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: _buildRadioCard(
-                                titulo: 'Obligatoria',
-                                subtitulo: 'Para el grupo',
-                                seleccionado: _modalidad == 'obligatoria',
-                                onTap: () =>
-                                    setState(() => _modalidad = 'obligatoria'),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        // Fecha límite
-                        const Text(
-                          'Fecha límite de recaudación',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: Color(0xFF475569),
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        InkWell(
-                          onTap: _seleccionarFechaLimite,
-                          borderRadius: BorderRadius.circular(14),
-                          child: _buildInputContainer(
-                            child: Row(
-                              children: [
-                                const Icon(
-                                  Icons.calendar_today_rounded,
-                                  size: 16,
-                                  color: Color(0xFF64748B),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    _formatearFecha(_fechaLimite),
-                                    style: const TextStyle(
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: Color(0xFF0F172A),
-                                    ),
-                                  ),
-                                ),
-                                const Icon(
-                                  Icons.edit_calendar_rounded,
-                                  size: 18,
-                                  color: _kVerdeOscuro,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                  const SizedBox(height: 14),
-
-                  // TARJETA 6: CONDUCTORES APORTANTES
+                  // TARJETA 5: CONDUCTORES APORTANTES
+                  // (Se quitó la tarjeta de Fecha límite porque el Apoyo Económico se cobra el mismo día)
                   _buildCardContainer(
                     icono: Icons.groups_rounded,
                     titulo: 'Conductores Aportantes',
@@ -881,65 +841,6 @@ class _CrearApoyoEconomicoScreenState extends State<CrearApoyoEconomicoScreen> {
       ),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
       child: child,
-    );
-  }
-
-  Widget _buildRadioCard({
-    required String titulo,
-    required String subtitulo,
-    required bool seleccionado,
-    required VoidCallback onTap,
-  }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(14),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: seleccionado ? _kMintBg : Colors.white,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: seleccionado ? _kVerdeOscuro : const Color(0xFFE2E8F0),
-            width: seleccionado ? 1.5 : 1.0,
-          ),
-        ),
-        child: Row(
-          children: [
-            Icon(
-              seleccionado
-                  ? Icons.radio_button_checked
-                  : Icons.radio_button_unchecked,
-              color: seleccionado ? _kVerdeOscuro : const Color(0xFF94A3B8),
-              size: 20,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    titulo,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.bold,
-                      color: seleccionado
-                          ? _kVerdeOscuro
-                          : const Color(0xFF0F172A),
-                    ),
-                  ),
-                  Text(
-                    subtitulo,
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: Color(0xFF64748B),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 

@@ -3,6 +3,7 @@ import '../../core/normalizadores.dart';
 import '../../core/permisos.dart';
 import '../../services/database_helper.dart';
 import '../../services/sesion_service.dart';
+import '../../services/supabase_sync_service.dart';
 import '../../core/documentos_alerta.dart';
 import 'conductor_detalle_screen.dart';
 import 'conductor_form_screen.dart';
@@ -27,7 +28,7 @@ class _ConductoresScreenState extends State<ConductoresScreen> {
   List<Map<String, dynamic>> _conductoresFiltrados = [];
   bool _isLoading = true;
   String _busqueda = '';
-  String _filtroActivo = 'todos'; // 'todos', 'activos', 'inactivos', 'alertas'
+  String _filtroActivo = 'activos'; // 'activos', 'todos', 'inactivos', 'alertas'
   bool _esVistaCuadricula = false; // Inicia en columnas (lista) al entrar
   final TextEditingController _searchController = TextEditingController();
 
@@ -40,17 +41,29 @@ class _ConductoresScreenState extends State<ConductoresScreen> {
         return;
       }
     });
+    SupabaseSyncService.instance.cambiosRemotosNotifier.addListener(
+      _onCambiosRemotos,
+    );
     _cargarConductores();
   }
 
   @override
   void dispose() {
+    SupabaseSyncService.instance.cambiosRemotosNotifier.removeListener(
+      _onCambiosRemotos,
+    );
     _searchController.dispose();
     super.dispose();
   }
 
-  Future<void> _cargarConductores() async {
-    setState(() => _isLoading = true);
+  void _onCambiosRemotos() {
+    if (mounted) _cargarConductores(silencioso: true);
+  }
+
+  Future<void> _cargarConductores({bool silencioso = false}) async {
+    if (!silencioso) {
+      setState(() => _isLoading = true);
+    }
     try {
       final lista = await DatabaseHelper.instance.conductoresConAuto();
       if (mounted) {
@@ -98,6 +111,7 @@ class _ConductoresScreenState extends State<ConductoresScreen> {
           case 'inactivos':
             return estado != 'activo';
           case 'alertas':
+            if (estado != 'activo') return false;
             final estadoLic = DocumentosAlerta.estado(
               c['licencia_vencimiento']?.toString(),
             );
@@ -162,8 +176,20 @@ class _ConductoresScreenState extends State<ConductoresScreen> {
   // ---------------------------------------------------------------------------
   Future<void> _confirmarBajaConductor(Map<String, dynamic> c) async {
     final idUsuario = c['id_usuario']?.toString();
-    final nombre = c['nombre'] ?? 'este conductor';
+    final nombre = c['nombre']?.toString() ?? 'este conductor';
     if (idUsuario == null) return;
+
+    final check = await DatabaseHelper.instance
+        .verificarPendientesParaBajaConductor(idUsuario);
+    if (!mounted) return;
+    if (check['tiene_pendientes'] == true) {
+      await mostrarAlertaBloqueoBajaConductor(
+        context,
+        nombre: nombre,
+        motivos: List<String>.from(check['motivos'] as List),
+      );
+      return;
+    }
 
     final motivo = await mostrarDialogoBajaConductor(context, nombre: nombre);
     if (motivo != null) {
@@ -176,8 +202,8 @@ class _ConductoresScreenState extends State<ConductoresScreen> {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              backgroundColor: const Color(0xFFEF4444),
-              content: Text('Conductor "$nombre" dado de baja (Inactivo).'),
+              backgroundColor: const Color(0xFF475569),
+              content: Text('Conductor "$nombre" desactivado (Inactivo).'),
             ),
           );
         }
@@ -435,6 +461,9 @@ class _ConductoresScreenState extends State<ConductoresScreen> {
             (c['estado'] ?? 'activo').toString().toLowerCase() != 'activo')
         .length;
     final cantAlertasGrupo = conductoresDelGrupo.where((c) {
+      if ((c['estado'] ?? 'activo').toString().toLowerCase() != 'activo') {
+        return false;
+      }
       final estadoLic =
           DocumentosAlerta.estado(c['licencia_vencimiento']?.toString());
       final estadoSoat =
@@ -523,7 +552,7 @@ class _ConductoresScreenState extends State<ConductoresScreen> {
                                   90,
                                 ),
                                 itemCount: _conductoresFiltrados.length,
-                                physics: const BouncingScrollPhysics(),
+                                physics: const ClampingScrollPhysics(),
                                 gridDelegate:
                                     const SliverGridDelegateWithFixedCrossAxisCount(
                                   crossAxisCount: 2,
@@ -564,7 +593,7 @@ class _ConductoresScreenState extends State<ConductoresScreen> {
                                   90,
                                 ),
                                 itemCount: _conductoresFiltrados.length,
-                                physics: const BouncingScrollPhysics(),
+                                physics: const ClampingScrollPhysics(),
                                 itemBuilder: (context, index) {
                                   final c = _conductoresFiltrados[index];
                                   final esActivo = (c['estado'] ?? 'activo')

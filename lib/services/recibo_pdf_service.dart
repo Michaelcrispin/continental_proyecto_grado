@@ -224,30 +224,6 @@ class ReciboPdfService {
 
                 pw.Spacer(),
 
-                // 6. FIRMAS DE CONFORMIDAD
-                pw.Row(
-                  mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
-                  children: [
-                    pw.Column(
-                      children: [
-                        pw.Container(width: 140, height: 1, color: PdfColors.grey500),
-                        pw.SizedBox(height: 4),
-                        pw.Text('Firma del Conductor', style: const pw.TextStyle(fontSize: 8)),
-                        pw.Text(conductorNombre, style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600)),
-                      ],
-                    ),
-                    pw.Column(
-                      children: [
-                        pw.Container(width: 140, height: 1, color: PdfColors.grey500),
-                        pw.SizedBox(height: 4),
-                        pw.Text('Secretaría de Hacienda / Sello', style: const pw.TextStyle(fontSize: 8)),
-                        pw.Text(cobrador, style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600)),
-                      ],
-                    ),
-                  ],
-                ),
-
-                pw.SizedBox(height: 10),
                 pw.Center(
                   child: pw.Text(
                     'Sistema Continental Trufi - Comprobante de descargo oficial válido',
@@ -523,29 +499,6 @@ class ReciboPdfService {
 
               pw.Spacer(),
 
-              // 4. Firmas
-              pw.Row(
-                mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
-                children: [
-                  pw.Column(
-                    children: [
-                      pw.Container(width: 150, height: 1, color: PdfColors.grey500),
-                      pw.SizedBox(height: 4),
-                      pw.Text('Secretario de Hacienda', style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold)),
-                      pw.Text('Control y Recaudaciones', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600)),
-                    ],
-                  ),
-                  pw.Column(
-                    children: [
-                      pw.Container(width: 150, height: 1, color: PdfColors.grey500),
-                      pw.SizedBox(height: 4),
-                      pw.Text('Secretario General', style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold)),
-                      pw.Text('Sindicato Continental Trufi', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600)),
-                    ],
-                  ),
-                ],
-              ),
-              pw.SizedBox(height: 12),
               pw.Center(
                 child: pw.Text(
                   'Documento Oficial de Rendición de Cuentas - Sistema Integral Continental Trufi',
@@ -1198,63 +1151,6 @@ class ReciboPdfService {
                   ),
                 ],
               ),
-            // 4. FIRMAS (BLOQUE INDIVISIBLE QUE SE ADAPTA A LA HOJA CORRESPONDIENTE)
-            pw.SizedBox(height: 24),
-            pw.Row(
-              mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
-              children: [
-                pw.Column(
-                  children: [
-                    pw.Container(
-                      width: 150,
-                      height: 1,
-                      color: const PdfColor.fromInt(0xFF0F3A78),
-                    ),
-                    pw.SizedBox(height: 4),
-                    pw.Text(
-                      'Secretaría de Hacienda',
-                      style: pw.TextStyle(
-                        fontSize: 8.5,
-                        fontWeight: pw.FontWeight.bold,
-                        color: const PdfColor.fromInt(0xFF0F2B5B),
-                      ),
-                    ),
-                    pw.Text(
-                      'Control Económico',
-                      style: const pw.TextStyle(
-                        fontSize: 7.5,
-                        color: PdfColor.fromInt(0xFF475569),
-                      ),
-                    ),
-                  ],
-                ),
-                pw.Column(
-                  children: [
-                    pw.Container(
-                      width: 150,
-                      height: 1,
-                      color: const PdfColor.fromInt(0xFF0F3A78),
-                    ),
-                    pw.SizedBox(height: 4),
-                    pw.Text(
-                      'Secretaría General',
-                      style: pw.TextStyle(
-                        fontSize: 8.5,
-                        fontWeight: pw.FontWeight.bold,
-                        color: const PdfColor.fromInt(0xFF0F2B5B),
-                      ),
-                    ),
-                    pw.Text(
-                      'Sindicato Continental Trufi',
-                      style: const pw.TextStyle(
-                        fontSize: 7.5,
-                        color: PdfColor.fromInt(0xFF475569),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
           ];
         },
       ),

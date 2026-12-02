@@ -110,21 +110,16 @@ class DialogoInformeWhatsapp {
     }
   }
 
-  /// Determina automáticamente cuál es la fecha de "Esta Semana" dentro de las fechas del cronograma,
-  /// ignorando las fechas futuras posteriores a esta semana.
+  /// Determina automáticamente cuál es la última fecha habilitada del cronograma:
+  /// solo se desbloquea cuando llegamos al día exacto (fecha <= hoy), sin adelantar días futuros.
   static String determinarFechaSemanaActual(List<String> fechasOrdenadas) {
     if (fechasOrdenadas.isEmpty) return '';
-    final ahora = DateTime.now();
-    // Consideramos como "esta semana" la fecha programada más reciente que ya pasó
-    // o que ocurre dentro de los próximos 6 días.
-    final limiteSemana = ahora
-        .add(const Duration(days: 6))
-        .toIso8601String()
-        .substring(0, 10);
+    final hoyStr = DateTime.now().toIso8601String().substring(0, 10);
 
-    String candidata = fechasOrdenadas.first;
+    String candidata = '';
     for (final f in fechasOrdenadas) {
-      if (f.compareTo(limiteSemana) <= 0) {
+      final fCorta = f.trim().length >= 10 ? f.trim().substring(0, 10) : f.trim();
+      if (fCorta.compareTo(hoyStr) <= 0) {
         candidata = f;
       } else {
         break;
@@ -283,8 +278,7 @@ class DialogoInformeWhatsapp {
   /// Genera el informe semanal específico de CANASTÓN:
   /// 1. Compañeros que PAGARON esta semana.
   /// 2. Compañeros que FALTAN PAGAR esta semana.
-  /// 3. Compañeros que DEBEN DE FECHAS PASADAS (detallando qué fechas pasadas no pagaron y cuánto deben).
-  /// (No incluye fechas futuras).
+  /// (No incluye fechas futuras ni deudas de semanas pasadas).
   static String _construirMensajeCanastonSemanal({
     required Map<String, dynamic> cuota,
     required List<Map<String, dynamic>> conductores,
@@ -318,18 +312,12 @@ class DialogoInformeWhatsapp {
       };
     }
 
-    // Fechas pasadas (estrictamente anteriores a la fecha de esta semana)
-    final fechasPasadas = fechasOrdenadas
-        .where((f) => f.compareTo(fechaSemana) < 0)
-        .toList();
-
     final textoFechaSemana = _formatearDiaMesTexto(fechaSemana);
     final mesTexto = _nombreMesDeFecha(fechaSemana);
 
     // Listas para clasificar a los conductores
     final List<String> pagaronEstaSemana = [];
     final List<String> faltanEstaSemana = [];
-    final List<String> debenFechasPasadas = [];
 
     for (final c in conductores) {
       final idCond = c['id_conductor']?.toString() ?? '';
@@ -337,7 +325,7 @@ class DialogoInformeWhatsapp {
           (c['conductor_nombre']?.toString() ?? 'Conductor').toUpperCase();
       final mapaFechas = datosPorConductor[idCond] ?? {};
 
-      // 1. Revisar ESTA SEMANA (fechaSemana)
+      // Revisar ESTA SEMANA (fechaSemana)
       final regSemana = mapaFechas[fechaSemana];
       final montoSem = regSemana?['monto'] ?? montoSugerido;
       final pagadoSem = regSemana?['pagado'] ?? 0.0;
@@ -349,39 +337,8 @@ class DialogoInformeWhatsapp {
       } else {
         final nro = faltanEstaSemana.length + 1;
         faltanEstaSemana.add(
-          '$nro. *$nombre*\n   - No pagó el $textoFechaSemana, debe Bs. ${_fmtMonto(faltaSem)}',
+          '$nro. *$nombre* — Debe Bs. ${_fmtMonto(faltaSem)}',
         );
-      }
-
-      // 2. Revisar FECHAS PASADAS (anteriores a esta semana)
-      if (fechasPasadas.isNotEmpty) {
-        final List<String> lineasFechasPasadas = [];
-        double sumaDeudaPasada = 0.0;
-
-        for (final fAnt in fechasPasadas) {
-          final regAnt = mapaFechas[fAnt];
-          final montoAnt = regAnt?['monto'] ?? montoSugerido;
-          final pagadoAnt = regAnt?['pagado'] ?? 0.0;
-          final faltaAnt =
-              (montoAnt - pagadoAnt) > 0 ? (montoAnt - pagadoAnt) : 0.0;
-          if (faltaAnt > 0.001) {
-            final fTexto = _formatearDiaMesTexto(fAnt);
-            lineasFechasPasadas.add(
-              '   - No pagó el $fTexto, debe Bs. ${_fmtMonto(faltaAnt)}',
-            );
-            sumaDeudaPasada += faltaAnt;
-          }
-        }
-
-        if (lineasFechasPasadas.isNotEmpty) {
-          final nro = debenFechasPasadas.length + 1;
-          final totalStr = lineasFechasPasadas.length > 1
-              ? '\n   - Total deuda pasada: Bs. ${_fmtMonto(sumaDeudaPasada)}'
-              : '';
-          debenFechasPasadas.add(
-            '$nro. *$nombre*\n${lineasFechasPasadas.join('\n')}$totalStr',
-          );
-        }
       }
     }
 
@@ -430,19 +387,6 @@ class DialogoInformeWhatsapp {
     } else {
       for (final linea in faltanEstaSemana) {
         sb.writeln(linea);
-      }
-    }
-
-    // SECCIÓN 3: DEBEN DE FECHAS PASADAS (solo si existen fechas anteriores)
-    if (fechasPasadas.isNotEmpty) {
-      sb.writeln();
-      sb.writeln('⚠️ *LOS COMPAÑEROS QUE DEBEN DE FECHAS PASADAS:*');
-      if (debenFechasPasadas.isEmpty) {
-        sb.writeln('✅ _Ningún compañero tiene deudas de semanas pasadas._');
-      } else {
-        for (final linea in debenFechasPasadas) {
-          sb.writeln(linea);
-        }
       }
     }
 

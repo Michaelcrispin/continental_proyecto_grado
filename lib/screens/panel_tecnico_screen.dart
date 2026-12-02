@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import '../core/app_colors.dart';
 import '../core/permisos.dart';
+import '../core/validador_password.dart';
 import '../services/database_helper.dart';
 import '../services/sesion_service.dart';
 import '../widgets/app_background.dart';
 import '../widgets/glass_card.dart';
+import '../widgets/password_requisitos_card.dart';
 
 class PanelTecnicoScreen extends StatefulWidget {
   const PanelTecnicoScreen({super.key});
@@ -67,8 +69,11 @@ class _PanelTecnicoScreenState extends State<PanelTecnicoScreen> {
                   isExpanded: true,
                   value: rolSeleccionado,
                   items: const [
+                    // Rol Inspector con acceso total equivalente a Superadmin
+                    DropdownMenuItem(value: 'inspector', child: Text('Inspector (Acceso Total)')),
                     DropdownMenuItem(value: 'admin', child: Text('Administrador')),
                     DropdownMenuItem(value: 'supervisor', child: Text('Supervisor')),
+                    DropdownMenuItem(value: 'tesorero', child: Text('Secretario de Hacienda')),
                   ],
                   onChanged: (val) => setDialogState(() => rolSeleccionado = val ?? 'admin'),
                 ),
@@ -87,8 +92,12 @@ class _PanelTecnicoScreenState extends State<PanelTecnicoScreen> {
                 TextField(
                   controller: passCtrl,
                   obscureText: true,
-                  decoration: const InputDecoration(labelText: 'Contraseña de acceso', hintText: 'Mínimo 6 caracteres'),
+                  decoration: const InputDecoration(
+                    labelText: 'Contraseña de acceso',
+                    hintText: 'Mín. 8 caracteres, mayúscula, número y signo',
+                  ),
                 ),
+                PasswordRequisitosCard(controller: passCtrl),
               ],
             ),
           ),
@@ -105,7 +114,7 @@ class _PanelTecnicoScreenState extends State<PanelTecnicoScreen> {
               onPressed: () async {
                 final nombre = nombreCtrl.text.trim();
                 final correo = correoCtrl.text.trim();
-                final pass = passCtrl.text.trim();
+                final pass = passCtrl.text;
 
                 if (nombre.isEmpty || correo.isEmpty || pass.isEmpty) {
                   ScaffoldMessenger.of(context).showSnackBar(
@@ -117,6 +126,17 @@ class _PanelTecnicoScreenState extends State<PanelTecnicoScreen> {
                 if (!correo.contains('@')) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(content: Text('Por favor ingresa un correo electrónico válido.')),
+                  );
+                  return;
+                }
+
+                final errorPass = ValidadorPassword.validar(
+                  pass,
+                  obligatorio: true,
+                );
+                if (errorPass != null) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(errorPass)),
                   );
                   return;
                 }
@@ -184,7 +204,7 @@ class _PanelTecnicoScreenState extends State<PanelTecnicoScreen> {
           icon: const Icon(Icons.arrow_back, color: Color(0xFF1E3A8A)),
           onPressed: () => Navigator.pop(context),
         ),
-        title: const Text('Panel Técnico (Superadmin)', style: TextStyle(color: Color(0xFF1E3A8A), fontWeight: FontWeight.bold, fontSize: 16)),
+        title: const Text('Panel Técnico', style: TextStyle(color: Color(0xFF1E3A8A), fontWeight: FontWeight.bold, fontSize: 16)),
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh, color: Color(0xFF1E3A8A)),
@@ -206,9 +226,13 @@ class _PanelTecnicoScreenState extends State<PanelTecnicoScreen> {
                     const SizedBox(width: 8),
                     _buildChipFiltro('Superadmin', 'superadmin'),
                     const SizedBox(width: 8),
+                    _buildChipFiltro('Inspector', 'inspector'),
+                    const SizedBox(width: 8),
                     _buildChipFiltro('Admin', 'admin'),
                     const SizedBox(width: 8),
                     _buildChipFiltro('Supervisor', 'supervisor'),
+                    const SizedBox(width: 8),
+                    _buildChipFiltro('Hacienda', 'tesorero'),
                     const SizedBox(width: 8),
                     _buildChipFiltro('Conductor', 'conductor'),
                   ],
@@ -288,7 +312,7 @@ class _PanelTecnicoScreenState extends State<PanelTecnicoScreen> {
                 elevation: 0,
               ),
               icon: const Icon(Icons.person_add, color: Colors.white),
-              label: const Text('Crear Admin / Supervisor', style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold)),
+              label: const Text('Crear Usuario Staff', style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold)),
             ),
           ),
         ),
@@ -323,10 +347,14 @@ class _PanelTecnicoScreenState extends State<PanelTecnicoScreen> {
     switch (rol.toUpperCase()) {
       case 'SUPERADMIN':
         return const Color(0xFF8B5CF6);
+      case 'INSPECTOR':
+        return const Color(0xFF4338CA);
       case 'ADMIN':
         return const Color(0xFF3B82F6);
       case 'SUPERVISOR':
         return const Color(0xFF10B981);
+      case 'TESORERO':
+        return const Color(0xFF02634C);
       default:
         return const Color(0xFFF59E0B);
     }

@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../../core/formato_moneda.dart';
 import '../../services/economia_repo.dart';
+import '../../widgets/dashboard_icon.dart';
+import 'dashboard_cuota_screen.dart';
 
 const _kVerde = Color(0xFF02634C);
 const _kTeal = Color(0xFF0D9488);
@@ -16,7 +18,7 @@ const _kAzul = Color(0xFF2563EB);
 const _kVioleta = Color(0xFF7C3AED);
 const _kRosa = Color(0xFFE11D48);
 
-enum _Periodo { hoy, mes, anio, todo }
+enum _Periodo { todo, hoy, mes, anio }
 
 extension _PeriodoX on _Periodo {
   String get etiqueta {
@@ -62,7 +64,7 @@ class DashboardCuotasScreen extends StatefulWidget {
 }
 
 class _DashboardCuotasScreenState extends State<DashboardCuotasScreen> {
-  _Periodo _periodo = _Periodo.mes;
+  _Periodo _periodo = _Periodo.todo;
   Map<String, dynamic>? _data;
   bool _cargando = true;
   String? _error;
@@ -123,15 +125,6 @@ class _DashboardCuotasScreenState extends State<DashboardCuotasScreen> {
         .toList();
   }
 
-  double get _variacion {
-    final serie = _lista('serie_mensual');
-    if (serie.length < 2) return 0;
-    final actual = _num(serie.last['total']);
-    final anterior = _num(serie[serie.length - 2]['total']);
-    if (anterior <= 0) return actual > 0 ? 100 : 0;
-    return ((actual - anterior) / anterior) * 100;
-  }
-
   @override
   Widget build(BuildContext context) {
     final recaudado = _num(_data?['recaudado']);
@@ -161,10 +154,6 @@ class _DashboardCuotasScreenState extends State<DashboardCuotasScreen> {
   // Encabezado
   // ---------------------------------------------------------------------------
   Widget _buildHeader(double recaudado) {
-    final variacion = _variacion;
-    final positiva = variacion >= 0;
-    final mostrarVariacion = _periodo == _Periodo.mes;
-
     return Container(
       width: double.infinity,
       decoration: const BoxDecoration(
@@ -228,35 +217,20 @@ class _DashboardCuotasScreenState extends State<DashboardCuotasScreen> {
                       ),
                     ),
                     const SizedBox(height: 2),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            _bs(recaudado),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 32,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: -0.8,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        if (mostrarVariacion)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 5),
-                            child: _chipVariacion(variacion, positiva),
-                          ),
-                      ],
+                    Text(
+                      _bs(recaudado),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 32,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: -0.8,
+                      ),
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      mostrarVariacion
-                          ? 'vs. mes anterior · cartera total ${_bs(_num(_data?['comprometido']))}'
-                          : 'Cartera total ${_bs(_num(_data?['comprometido']))} · ${_entero(_data?['deudores'])} deudores',
+                      'Cartera total ${_bs(_num(_data?['comprometido']))} · ${_entero(_data?['deudores'])} deudores',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -274,48 +248,13 @@ class _DashboardCuotasScreenState extends State<DashboardCuotasScreen> {
     );
   }
 
-  Widget _chipVariacion(double variacion, bool positiva) {
-    final color = positiva ? const Color(0xFFBBF7D0) : const Color(0xFFFECACA);
-    final fondo = positiva
-        ? Colors.white.withValues(alpha: 0.16)
-        : const Color(0xFF7F1D1D).withValues(alpha: 0.45);
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: fondo,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            positiva ? Icons.trending_up_rounded : Icons.trending_down_rounded,
-            color: color,
-            size: 14,
-          ),
-          const SizedBox(width: 4),
-          Text(
-            '${positiva ? '+' : ''}${variacion.toStringAsFixed(1)}%',
-            style: TextStyle(
-              color: color,
-              fontSize: 10.5,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   // ---------------------------------------------------------------------------
   // Contenido
   // ---------------------------------------------------------------------------
   Widget _buildContenido() {
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(
-        parent: BouncingScrollPhysics(),
+        parent: ClampingScrollPhysics(),
       ),
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
       children: [
@@ -650,93 +589,293 @@ class _DashboardCuotasScreenState extends State<DashboardCuotasScreen> {
     );
   }
 
+  /// Determina el ícono representativo según la categoría o nombre de la cuota.
+  IconData _iconoPorConcepto(String categoria, String nombre) {
+    final cat = categoria.toLowerCase();
+    final nom = nombre.toLowerCase();
+    if (cat == 'multa' || nom.contains('multa')) {
+      return Icons.gavel_rounded;
+    }
+    if (cat == 'solidaria' || nom.contains('apoyo') || nom.contains('ayuda')) {
+      return Icons.volunteer_activism_rounded;
+    }
+    if (cat == 'pasanaco' || nom.contains('pasanac') || nom.contains('pasanak')) {
+      return Icons.savings_rounded;
+    }
+    if (cat == 'ahorro' || nom.contains('canast') || nom.contains('navid')) {
+      return Icons.card_giftcard_rounded;
+    }
+    return Icons.payments_rounded;
+  }
+
+  /// Navega al Dashboard individual de la cuota seleccionada y recarga al volver.
+  Future<void> _abrirDashboardCuotaIndividual(Map<String, dynamic> t) async {
+    final idTipo = t['id_tipo_cuota']?.toString() ?? '';
+    if (idTipo.isEmpty) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => DashboardCuotaScreen(
+          cuota: {
+            'id_tipo_cuota': idTipo,
+            'nombre': t['tipo_nombre']?.toString() ?? 'Cuota',
+            'categoria': t['categoria']?.toString() ?? '',
+            'descripcion': t['descripcion']?.toString() ?? '',
+            'monto_sugerido': _num(t['monto_sugerido']),
+          },
+        ),
+      ),
+    );
+    if (mounted) _cargar();
+  }
+
+  /// Sección "Recaudación por concepto": muestra cada cuota separada como su propia
+  /// tarjeta-botón en columna para tocarla y abrir su Dashboard individual.
   Widget _buildPorTipo() {
-    final tipos = _lista('por_tipo').take(6).toList();
+    final tipos = _lista('por_tipo');
     final conMovimiento = tipos
         .where((t) => _num(t['recaudado']) > 0 || _num(t['pendiente']) > 0)
         .toList();
 
-    return _card(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _tituloSeccion(
-            icono: Icons.pie_chart_rounded,
-            titulo: 'Recaudación por concepto',
-            subtitulo: 'Cobrado vs. pendiente (período)',
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Encabezado limpio fuera de la tarjeta para destacar la lista de botones separados
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Row(
+            children: [
+              const DashboardIcon(size: 26),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Recaudación por concepto',
+                      style: TextStyle(
+                        color: _kTexto,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    Text(
+                      'Toca una cuota para abrir su dashboard individual',
+                      style: TextStyle(
+                        color: _kTextoSuave,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (conMovimiento.isNotEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _kVerde.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    '${conMovimiento.length}',
+                    style: const TextStyle(
+                      color: _kVerde,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+            ],
           ),
-          const SizedBox(height: 12),
-          if (conMovimiento.isEmpty)
-            _vacio('Sin movimientos en el período seleccionado.')
-          else
-            ...conMovimiento.map(_filaTipo),
-        ],
-      ),
+        ),
+        const SizedBox(height: 12),
+        if (conMovimiento.isEmpty)
+          _card(child: _vacio('Sin movimientos en el período seleccionado.'))
+        else
+          ...conMovimiento.map(_botonConceptoCard),
+      ],
     );
   }
 
-  Widget _filaTipo(Map<String, dynamic> t) {
+  /// Tarjeta-botón individual de cada cuota dentro del Dashboard global.
+  /// Al tocarla navega al Dashboard único de esa cuota (`DashboardCuotaScreen`).
+  Widget _botonConceptoCard(Map<String, dynamic> t) {
     final recaudado = _num(t['recaudado']);
     final pendiente = _num(t['pendiente']);
     final total = recaudado + pendiente;
     final avance = total > 0 ? (recaudado / total).clamp(0.0, 1.0) : 0.0;
+    final porcentaje = (avance * 100).round();
     final nombre = t['tipo_nombre']?.toString() ?? 'Concepto';
+    final categoria = t['categoria']?.toString() ?? '';
+    final pagos = _entero(t['pagos']);
+    final completada = total > 0 && pendiente <= 0.01;
+    final icono = _iconoPorConcepto(categoria, nombre);
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 13),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  nombre,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: _kTexto,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                _bs(recaudado),
-                style: const TextStyle(
-                  color: _kVerde,
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 5),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(6),
-            child: LinearProgressIndicator(
-              value: avance,
-              minHeight: 7,
-              backgroundColor: const Color(0xFFEEF2F7),
-              valueColor: const AlwaysStoppedAnimation<Color>(_kVerde),
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'Pendiente ${_bs(pendiente)} · ${_entero(t['pagos'])} pago(s)',
-            style: const TextStyle(color: Color(0xFF8A97A8), fontSize: 9.5),
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: completada
+              ? _kVerde.withValues(alpha: 0.35)
+              : const Color(0xFFE2E8F0),
+          width: 1.15,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
           ),
         ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(18),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: () => _abrirDashboardCuotaIndividual(t),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    // Ícono de categoría en círculo suave
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE6F4F0),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(icono, color: _kVerde, size: 20),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            nombre,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: _kTexto,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Pendiente ${_bs(pendiente)} · $pagos pago(s)',
+                            style: const TextStyle(
+                              color: _kTextoSuave,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          _bs(recaudado),
+                          style: const TextStyle(
+                            color: _kVerde,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Dashboard',
+                              style: TextStyle(
+                                color: _kVerde.withValues(alpha: 0.85),
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const Icon(
+                              Icons.chevron_right_rounded,
+                              size: 15,
+                              color: _kVerde,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: LinearProgressIndicator(
+                          value: avance,
+                          minHeight: 6.5,
+                          backgroundColor: const Color(0xFFEEF2F7),
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            completada ? const Color(0xFF059669) : _kVerde,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      '$porcentaje%',
+                      style: TextStyle(
+                        color: completada ? const Color(0xFF059669) : _kTextoSuave,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
 
+  // Métodos de pago en el Dashboard global (totales individuales Efectivo vs QR)
   Widget _buildMetodos() {
     final metodos = _lista(
       'por_metodo',
     ).where((m) => _num(m['total']) > 0).toList();
     final total = metodos.fold<double>(0, (s, m) => s + _num(m['total']));
+
+    // Extraemos el total exacto en Bolivianos y cantidad de conductores por método
+    double totalEfectivo = 0.0;
+    int personasEfectivo = 0;
+    double totalQr = 0.0;
+    int personasQr = 0;
+    for (final m in metodos) {
+      final key = (m['metodo']?.toString() ?? '').toLowerCase();
+      if (key.contains('qr')) {
+        totalQr += _num(m['total']);
+        personasQr += ((m['personas'] ?? m['pagos']) as num?)?.toInt() ?? 0;
+      } else {
+        totalEfectivo += _num(m['total']);
+        personasEfectivo +=
+            ((m['personas'] ?? m['pagos']) as num?)?.toInt() ?? 0;
+      }
+    }
 
     return _card(
       child: Column(
@@ -744,8 +883,118 @@ class _DashboardCuotasScreenState extends State<DashboardCuotasScreen> {
         children: [
           _tituloSeccion(
             icono: Icons.account_balance_wallet_rounded,
-            titulo: 'Métodos de pago',
-            subtitulo: 'Distribución de lo recaudado',
+            titulo: 'Métodos de pago (Efectivo vs QR)',
+            subtitulo:
+                'Dinero recaudado en caja y QR · ${_periodo.etiqueta.toLowerCase()}',
+          ),
+          const SizedBox(height: 14),
+          // Tarjetas individuales con el dinero exacto en Efectivo y por QR
+          Row(
+            children: [
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFECFDF5),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xFFA7F3D0)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(
+                            Icons.payments_rounded,
+                            size: 16,
+                            color: Color(0xFF059669),
+                          ),
+                          SizedBox(width: 6),
+                          Text(
+                            'Efectivo',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF065F46),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        formatearBs(totalEfectivo),
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w900,
+                          color: Color(0xFF059669),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '$personasEfectivo conductor(es)',
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          color: Color(0xFF047857),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEFF6FF),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xFFBFDBFE)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(
+                            Icons.qr_code_2_rounded,
+                            size: 16,
+                            color: Color(0xFF2563EB),
+                          ),
+                          SizedBox(width: 6),
+                          Text(
+                            'Pago con QR',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF1E40AF),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        formatearBs(totalQr),
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w900,
+                          color: Color(0xFF2563EB),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '$personasQr conductor(es)',
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          color: Color(0xFF1D4ED8),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 14),
           if (metodos.isEmpty)
@@ -816,21 +1065,21 @@ class _DashboardCuotasScreenState extends State<DashboardCuotasScreen> {
                             const SizedBox(width: 7),
                             Expanded(
                               child: Text(
-                                _nombreMetodo(metodo),
+                                '${_nombreMetodo(metodo)} · ${formatearBs(valor)}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
                                   color: _kTexto,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
                             ),
                             Text(
-                              '${porcentaje.toStringAsFixed(1)}%',
+                              '${porcentaje.toStringAsFixed(0)}%',
                               style: const TextStyle(
                                 color: _kTextoSuave,
-                                fontSize: 10,
+                                fontSize: 10.5,
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
@@ -842,6 +1091,45 @@ class _DashboardCuotasScreenState extends State<DashboardCuotasScreen> {
                 ),
               ],
             ),
+          // Franja inferior con la suma total exacta recaudada (Efectivo + QR)
+          const SizedBox(height: 14),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF0FDF4),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: _kVerde.withValues(alpha: 0.25)),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.summarize_rounded, size: 18, color: _kVerde),
+                    SizedBox(width: 8),
+                    Text(
+                      'Total recaudado',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        color: _kTexto,
+                      ),
+                    ),
+                  ],
+                ),
+                Text(
+                  formatearBs(total),
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w900,
+                    color: _kVerde,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -1078,7 +1366,7 @@ class _DashboardCuotasScreenState extends State<DashboardCuotasScreen> {
                           ),
                           Text(
                             '$concepto · $fecha · ${_nombreMetodo(metodo)}',
-                            maxLines: 1,
+                            maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
                               color: _kTextoSuave,
@@ -1090,7 +1378,7 @@ class _DashboardCuotasScreenState extends State<DashboardCuotasScreen> {
                     ),
                     const SizedBox(width: 8),
                     Text(
-                      '+${_bs(monto)}',
+                      _bs(monto),
                       style: const TextStyle(
                         color: _kVerde,
                         fontSize: 12,

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../core/formato_moneda.dart';
 import '../../services/economia_repo.dart';
+import '../../services/supabase_sync_service.dart';
 import '../pasanaco_screen.dart';
 import 'widgets/dialogo_recibo_modal.dart';
 
@@ -39,6 +40,8 @@ class _CuotaConductorDetalleScreenState
   List<Map<String, dynamic>> _cronograma = [];
   List<Map<String, dynamic>> _pagos = [];
   Map<String, dynamic>? _pasanacoVinculado;
+  // Turno pendiente del conductor dentro de este Pasanaku (para marcarle cuándo recoge el pozo)
+  Map<String, dynamic>? _miTurnoPasanaco;
 
   double _total = 0.0;
   double _pagado = 0.0;
@@ -47,11 +50,28 @@ class _CuotaConductorDetalleScreenState
   @override
   void initState() {
     super.initState();
+    SupabaseSyncService.instance.cambiosRemotosNotifier.addListener(
+      _onCambiosRemotos,
+    );
     _cargarDetalles();
   }
 
-  Future<void> _cargarDetalles() async {
-    setState(() => _isLoading = true);
+  @override
+  void dispose() {
+    SupabaseSyncService.instance.cambiosRemotosNotifier.removeListener(
+      _onCambiosRemotos,
+    );
+    super.dispose();
+  }
+
+  void _onCambiosRemotos() {
+    if (mounted) _cargarDetalles(silencioso: true);
+  }
+
+  Future<void> _cargarDetalles({bool silencioso = false}) async {
+    if (!silencioso) {
+      setState(() => _isLoading = true);
+    }
     try {
       final results = await Future.wait([
         EconomiaRepo.instance.cronogramaCuotasConductor(
@@ -65,19 +85,45 @@ class _CuotaConductorDetalleScreenState
         EconomiaRepo.instance.obtenerPasanacoPorTipoCuota(
           widget.idTipoCuota,
         ),
+        EconomiaRepo.instance.obtenerTurnosPasanacoConductor(
+          widget.idConductor,
+        ),
       ]);
 
       final cronograma = results[0] as List<Map<String, dynamic>>;
       final pagos = results[1] as List<Map<String, dynamic>>;
       final pasanaco = results[2] as Map<String, dynamic>?;
+      final turnosPasanaco = results[3] as List<Map<String, dynamic>>;
+      Map<String, dynamic>? miTurno;
+      for (final t in turnosPasanaco) {
+        if (t['id_tipo_cuota']?.toString() == widget.idTipoCuota) {
+          miTurno = t;
+          break;
+        }
+      }
 
       double tot = 0.0;
       double pag = 0.0;
+      double debeExigible = 0.0;
+      final hoyStr = DateTime.now().toIso8601String().substring(0, 10);
+
       for (final c in cronograma) {
         final m = (c['monto'] as num?)?.toDouble() ?? 0.0;
         final p = (c['monto_pagado'] as num?)?.toDouble() ?? 0.0;
+        final est = c['estado']?.toString().toLowerCase() ?? 'pendiente';
+        final fechaVenc = c['fecha_vencimiento']?.toString().trim();
         tot += m;
         pag += p;
+
+        // Solo suma a "Debes" cuando ya pisamos su fecha de pago (<= hoy) o es cuota sin fecha futura
+        final esDeudaYaExigible =
+            (est == 'pendiente' || est == 'parcial') &&
+            (fechaVenc == null ||
+                fechaVenc.isEmpty ||
+                fechaVenc.substring(0, 10).compareTo(hoyStr) <= 0);
+        if (esDeudaYaExigible) {
+          debeExigible += (m - p).clamp(0.0, double.infinity);
+        }
       }
 
       if (mounted) {
@@ -85,9 +131,10 @@ class _CuotaConductorDetalleScreenState
           _cronograma = cronograma;
           _pagos = pagos;
           _pasanacoVinculado = pasanaco;
+          _miTurnoPasanaco = miTurno;
           _total = tot;
           _pagado = pag;
-          _saldo = (tot - pag).clamp(0.0, double.infinity);
+          _saldo = debeExigible;
           _isLoading = false;
         });
       }
@@ -183,6 +230,11 @@ class _CuotaConductorDetalleScreenState
                     child: ListView(
                       padding: const EdgeInsets.all(16),
                       children: [
+                        // RECORDATORIO DESTACADO SI ES EL TURNO DEL CONDUCTOR EN ESTE PASANAKU
+                        if (_miTurnoPasanaco != null) ...[
+                          _buildBannerMiTurnoPasanaco(_miTurnoPasanaco!),
+                        ],
+
                         if (_pasanacoVinculado != null) ...[
                           Container(
                             margin: const EdgeInsets.only(bottom: 14),
@@ -332,13 +384,13 @@ class _CuotaConductorDetalleScreenState
                                     MainAxisAlignment.spaceBetween,
                                 children: [
                                   Text(
-                                    esAlDia
-                                        ? '¡Estás al día con esta cuota!'
+                                    (_total > 0 && (_total - _pagado) <= 0.01)
+                                        ? '¡Completaste el 100% de esta cuota!'
                                         : 'Avance: ${(porcentaje * 100).toStringAsFixed(0)}% del total',
                                     style: TextStyle(
                                       fontSize: 12,
                                       fontWeight: FontWeight.w600,
-                                      color: esAlDia
+                                      color: (_total > 0 && (_total - _pagado) <= 0.01)
                                           ? const Color(0xFF059669)
                                           : const Color(0xFF64748B),
                                     ),
@@ -351,17 +403,19 @@ class _CuotaConductorDetalleScreenState
                                     decoration: BoxDecoration(
                                       color: esAlDia
                                           ? _kMintBg
-                                          : const Color(0xFFFEF3C7),
+                                          : const Color(0xFFFEF2F2),
                                       borderRadius: BorderRadius.circular(8),
                                     ),
                                     child: Text(
-                                      esAlDia ? 'AL DÍA' : 'PENDIENTE',
+                                      (_total > 0 && (_total - _pagado) <= 0.01)
+                                          ? 'PAGADO'
+                                          : (esAlDia ? 'AL DÍA' : 'CON DEUDA'),
                                       style: TextStyle(
                                         fontSize: 10.5,
                                         fontWeight: FontWeight.w800,
                                         color: esAlDia
                                             ? _kVerdeOscuro
-                                            : const Color(0xFFB45309),
+                                            : const Color(0xFFDC2626),
                                       ),
                                     ),
                                   ),
@@ -494,6 +548,84 @@ class _CuotaConductorDetalleScreenState
     );
   }
 
+  /// Banner dentro del detalle de cuota para recordarle al conductor su turno de Pasanaku
+  /// (destacado en dorado cuando es su semana de cobro/entrega).
+  Widget _buildBannerMiTurnoPasanaco(Map<String, dynamic> turno) {
+    final esActual = turno['es_turno_actual'] == true;
+    final esDiaEntrega = turno['es_dia_entrega'] == true;
+    final nroRonda = (turno['numero_ronda'] as num?)?.toInt() ?? 1;
+    final montoPozo = (turno['monto_total'] as num?)?.toDouble() ?? 0.0;
+    final recaudado = (turno['recaudado'] as num?)?.toDouble() ?? 0.0;
+    final fechaEntregaFmt = _formatearFechaCorta(
+      (turno['fecha_entrega_programada'] ?? turno['fecha_limite'])?.toString(),
+    );
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: esActual ? const Color(0xFFFEF3C7) : const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: esActual ? const Color(0xFFF59E0B) : const Color(0xFFCBD5E1),
+          width: esActual ? 1.4 : 1.0,
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: esActual ? const Color(0xFFF59E0B) : const Color(0xFF64748B),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(
+              esActual ? Icons.redeem_rounded : Icons.event_available_rounded,
+              color: Colors.white,
+              size: 20,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  esActual
+                      ? (esDiaEntrega
+                          ? '¡Hoy recoges tu pozo del Pasanaku!'
+                          : '¡Es tu turno de recibir el Pasanaku!')
+                      : 'Tu turno sorteado: Ronda #$nroRonda',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 13.5,
+                    color: esActual
+                        ? const Color(0xFF92400E)
+                        : const Color(0xFF334155),
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  esActual
+                      ? 'Ronda #$nroRonda • Pozo: ${formatearBs(montoPozo)} • Recoges el $fechaEntregaFmt (Recaudado: ${formatearBs(recaudado)})'
+                      : 'Recoges el pozo de ${formatearBs(montoPozo)} el $fechaEntregaFmt.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: esActual
+                        ? const Color(0xFF78350F)
+                        : const Color(0xFF64748B),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildColumnaMonto({
     required String etiqueta,
     required double monto,
@@ -526,19 +658,30 @@ class _CuotaConductorDetalleScreenState
 
   Widget _buildFilaCronograma(Map<String, dynamic> c) {
     final concepto = c['concepto']?.toString() ?? 'Cuota';
-    final fechaVenc = (c['fecha_vencimiento'] ?? c['fecha'])?.toString();
-    final fechaTexto = _formatearFechaCorta(fechaVenc);
+    final fechaVencRaw = c['fecha_vencimiento']?.toString().trim();
+    final fechaMostrar =
+        (fechaVencRaw != null && fechaVencRaw.isNotEmpty)
+            ? fechaVencRaw
+            : c['fecha']?.toString();
+    final fechaTexto = _formatearFechaCorta(fechaMostrar);
     final monto = (c['monto'] as num?)?.toDouble() ?? 0.0;
     final pagado = (c['monto_pagado'] as num?)?.toDouble() ?? 0.0;
     final saldo = (monto - pagado).clamp(0.0, double.infinity);
     final estado = c['estado']?.toString().toLowerCase() ?? 'pendiente';
 
     final hoyStr = DateTime.now().toIso8601String().substring(0, 10);
-    final esVencida =
-        (estado == 'pendiente' || estado == 'parcial') &&
-        fechaVenc != null &&
-        fechaVenc.compareTo(hoyStr) < 0;
+    final fechaCortaIso = (fechaVencRaw != null && fechaVencRaw.length >= 10)
+        ? fechaVencRaw.substring(0, 10)
+        : null;
 
+    // Solo se marca como "Debe / Atrasada" si la fecha de pago ya pasó (< hoy)
+    // o si es una multa inmediata sin fecha futura.
+    final esAtrasada =
+        (estado == 'pendiente' || estado == 'parcial') &&
+        (fechaCortaIso == null || fechaCortaIso.compareTo(hoyStr) < 0);
+    final esHoy =
+        (estado == 'pendiente' || estado == 'parcial') &&
+        fechaCortaIso == hoyStr;
     final esPagada = estado == 'pagado' || saldo <= 0.01;
 
     Color badgeBg;
@@ -551,32 +694,47 @@ class _CuotaConductorDetalleScreenState
       badgeColor = _kVerdeOscuro;
       badgeTexto = 'Pagada';
       badgeIcon = Icons.check_circle_rounded;
-    } else if (esVencida) {
+    } else if (esAtrasada) {
       badgeBg = const Color(0xFFFEF2F2);
       badgeColor = const Color(0xFFDC2626);
-      badgeTexto = 'Vencida · Debe ${formatearBs(saldo)}';
+      badgeTexto = 'Debe · ${formatearBs(saldo)}';
       badgeIcon = Icons.warning_amber_rounded;
+    } else if (esHoy) {
+      badgeBg = const Color(0xFFFFFBEB);
+      badgeColor = const Color(0xFFD97706);
+      badgeTexto = 'Toca hoy · ${formatearBs(saldo)}';
+      badgeIcon = Icons.today_rounded;
     } else if (estado == 'parcial') {
       badgeBg = const Color(0xFFFFFBEB);
       badgeColor = const Color(0xFFD97706);
-      badgeTexto = 'Abono: ${formatearBs(pagado)} (Falta ${formatearBs(saldo)})';
+      badgeTexto = 'Abono: ${formatearBs(pagado)}';
       badgeIcon = Icons.schedule_rounded;
     } else {
+      // Fecha futura bloqueada hasta que llegue su día exacto
       badgeBg = const Color(0xFFF1F5F9);
-      badgeColor = const Color(0xFF475569);
-      badgeTexto = 'Pendiente · ${formatearBs(monto)}';
-      badgeIcon = Icons.schedule_rounded;
+      badgeColor = const Color(0xFF64748B);
+      badgeTexto = 'Bloqueada · ${formatearBs(monto)}';
+      badgeIcon = Icons.lock_clock_rounded;
     }
+
+    // Verificamos si esta cuota específica del cronograma corresponde a la ronda donde el conductor recoge el pozo
+    final esRondaDeMiTurno = _miTurnoPasanaco != null &&
+        c['id_ronda'] != null &&
+        c['id_ronda'].toString() == _miTurnoPasanaco!['id_ronda']?.toString();
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: esRondaDeMiTurno ? const Color(0xFFFFFBEB) : Colors.white,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: esVencida ? const Color(0xFFFECACA) : const Color(0xFFE2E8F0),
-          width: esVencida ? 1.3 : 1.0,
+          color: esRondaDeMiTurno
+              ? const Color(0xFFF59E0B)
+              : (esAtrasada
+                  ? const Color(0xFFFECACA)
+                  : const Color(0xFFE2E8F0)),
+          width: (esAtrasada || esRondaDeMiTurno) ? 1.4 : 1.0,
         ),
       ),
       child: Row(
@@ -585,17 +743,44 @@ class _CuotaConductorDetalleScreenState
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  concepto,
-                  style: const TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFF0F172A),
-                  ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      concepto,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF0F172A),
+                      ),
+                    ),
+                    if (esRondaDeMiTurno)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF59E0B),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Text(
+                          '★ TU TURNO',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
                 const SizedBox(height: 2),
+                // Etiqueta clara: "Fecha de pago" en lugar de "Vence"
                 Text(
-                  'Vence: $fechaTexto',
+                  'Fecha de pago: $fechaTexto',
                   style: const TextStyle(
                     fontSize: 11.5,
                     color: Color(0xFF64748B),

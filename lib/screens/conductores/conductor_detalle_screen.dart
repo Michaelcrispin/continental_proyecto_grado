@@ -115,6 +115,18 @@ class _ConductorDetalleScreenState extends State<ConductorDetalleScreen> {
     if (idUsuario == null) return;
 
     if (esActivo) {
+      final check = await DatabaseHelper.instance
+          .verificarPendientesParaBajaConductor(idUsuario);
+      if (!mounted) return;
+      if (check['tiene_pendientes'] == true) {
+        await mostrarAlertaBloqueoBajaConductor(
+          context,
+          nombre: nombre,
+          motivos: List<String>.from(check['motivos'] as List),
+        );
+        return;
+      }
+
       final motivo = await mostrarDialogoBajaConductor(context, nombre: nombre);
       if (motivo != null) {
         try {
@@ -127,8 +139,8 @@ class _ConductorDetalleScreenState extends State<ConductorDetalleScreen> {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
-                backgroundColor: const Color(0xFFEF4444),
-                content: Text('Conductor "$nombre" dado de baja (Inactivo).'),
+                backgroundColor: const Color(0xFF475569),
+                content: Text('Conductor "$nombre" desactivado (Inactivo).'),
               ),
             );
           }
@@ -180,7 +192,7 @@ class _ConductorDetalleScreenState extends State<ConductorDetalleScreen> {
       body: SafeArea(
         top: false,
         child: SingleChildScrollView(
-          physics: const BouncingScrollPhysics(),
+          physics: const ClampingScrollPhysics(),
           child: Column(
             children: [
               // 1. BANNER CABECERA AZUL MARINO CON FOTO Y ACCIONES

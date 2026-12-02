@@ -4,7 +4,9 @@ import '../../core/permisos.dart';
 import '../../services/economia_repo.dart';
 import '../../services/recibo_pdf_service.dart';
 import '../../services/sesion_service.dart';
+import '../../services/supabase_sync_service.dart';
 import '../../widgets/avatar_conductor.dart';
+import '../../widgets/dashboard_icon.dart';
 import 'widgets/detalle_conductor_cuotas_sheet.dart';
 import 'widgets/dialogo_informe_whatsapp.dart';
 import 'widgets/dialogo_nueva_cuota.dart';
@@ -38,17 +40,29 @@ class _CuotaDetalleScreenState extends State<CuotaDetalleScreen> {
   void initState() {
     super.initState();
     _cuotaActual = Map<String, dynamic>.from(widget.cuota);
+    SupabaseSyncService.instance.cambiosRemotosNotifier.addListener(
+      _onCambiosRemotos,
+    );
     _cargarConductores();
   }
 
   @override
   void dispose() {
+    SupabaseSyncService.instance.cambiosRemotosNotifier.removeListener(
+      _onCambiosRemotos,
+    );
     _searchCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _cargarConductores() async {
-    setState(() => _isLoading = true);
+  void _onCambiosRemotos() {
+    if (mounted) _cargarConductores(silencioso: true);
+  }
+
+  Future<void> _cargarConductores({bool silencioso = false}) async {
+    if (!silencioso) {
+      setState(() => _isLoading = true);
+    }
     try {
       final idTipo = _cuotaActual['id_tipo_cuota'].toString();
       final lista = await EconomiaRepo.instance.estadoConductoresPorCuota(
@@ -91,30 +105,13 @@ class _CuotaDetalleScreenState extends State<CuotaDetalleScreen> {
         } catch (_) {}
       }
 
-      // Determinar la fecha límite del periodo actual (esta semana o este mes)
+      // Solo se desbloquean las fechas cuyo día exacto ya llegó (fecha <= hoy), sin adelantar semanas ni meses futuros
       String fechaPeriodoActual = '';
       if (esPeriodica) {
-        if (esMensual) {
-          final ahora = DateTime.now();
-          final limiteMes = DateTime(
-            ahora.year,
-            ahora.month + 1,
-            0,
-          ).toIso8601String().substring(0, 10);
-          fechaPeriodoActual = fechasOrdenadas.first;
-          for (final f in fechasOrdenadas) {
-            if (f.compareTo(limiteMes) <= 0) {
-              fechaPeriodoActual = f;
-            } else {
-              break;
-            }
-          }
-        } else {
-          fechaPeriodoActual =
-              DialogoInformeWhatsapp.determinarFechaSemanaActual(
-                fechasOrdenadas,
-              );
-        }
+        fechaPeriodoActual =
+            DialogoInformeWhatsapp.determinarFechaSemanaActual(
+              fechasOrdenadas,
+            );
       }
 
       // Agrupar filas del cronograma por conductor
@@ -147,8 +144,14 @@ class _CuotaDetalleScreenState extends State<CuotaDetalleScreen> {
             final pagadoQ = (q['monto_pagado'] as num?)?.toDouble() ?? 0.0;
             final faltaQ = monto - pagadoQ;
 
-            // Solo evaluar fechas que ya vencieron o que corresponden a este periodo
-            if (f.isNotEmpty && f.compareTo(fechaPeriodoActual) <= 0) {
+            // Solo evaluar fechas que ya llegaron (hoy o pasadas); si fechaPeriodoActual está vacía aún no inició ninguna
+            final fCorta = f.length >= 10 ? f.substring(0, 10) : f;
+            final limiteCorto = fechaPeriodoActual.length >= 10
+                ? fechaPeriodoActual.substring(0, 10)
+                : fechaPeriodoActual;
+            if (fCorta.isNotEmpty &&
+                limiteCorto.isNotEmpty &&
+                fCorta.compareTo(limiteCorto) <= 0) {
               if (faltaQ > 0.001) {
                 deudaPeriodo += faltaQ;
                 cuotasPendientesPeriodo++;
@@ -472,7 +475,7 @@ class _CuotaDetalleScreenState extends State<CuotaDetalleScreen> {
               color: _kVerdeOscuro,
               child: ListView(
                 padding: EdgeInsets.zero,
-                physics: const BouncingScrollPhysics(),
+                physics: const ClampingScrollPhysics(),
                 children: [
                   const SizedBox(height: 12),
 
@@ -628,16 +631,11 @@ class _CuotaDetalleScreenState extends State<CuotaDetalleScreen> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                IconButton(
-                  onPressed: _abrirDashboard,
-                  icon: const Icon(
-                    Icons.insights_rounded,
-                    color: Colors.white,
-                    size: 22,
-                  ),
+                // Botón destacado de Dashboard de esta cuota con ícono vectorial colorido
+                DashboardHeaderButton(
+                  onTap: _abrirDashboard,
                   tooltip: 'Dashboard de esta cuota',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(),
+                  boxSize: 42,
                 ),
                 const SizedBox(width: 8),
                 // Logo Continental en círculo blanco
@@ -775,7 +773,7 @@ class _CuotaDetalleScreenState extends State<CuotaDetalleScreen> {
           value: 'dashboard',
           child: Row(
             children: [
-              Icon(Icons.insights_rounded, color: _kVerdeOscuro, size: 20),
+              DashboardIcon(size: 22),
               SizedBox(width: 8),
               Text('Dashboard de esta cuota'),
             ],
@@ -991,7 +989,7 @@ class _CuotaDetalleScreenState extends State<CuotaDetalleScreen> {
       height: 38,
       child: ListView(
         scrollDirection: Axis.horizontal,
-        physics: const BouncingScrollPhysics(),
+        physics: const ClampingScrollPhysics(),
         padding: const EdgeInsets.symmetric(horizontal: 16),
         children: [
           _buildChip('todos', 'Todos', total),
@@ -1237,7 +1235,10 @@ class _CuotaDetalleScreenState extends State<CuotaDetalleScreen> {
                               ),
                           ],
                         ),
-                        if (proxFecha != null &&
+                        // Solo mostrar "Próx. pago" en cuotas periódicas (Canastón / Pasanaku);
+                        // en Apoyo Económico y Multas (pago único del mismo día) no se muestra fecha futura.
+                        if (esPeriodica &&
+                            proxFecha != null &&
                             proxFecha.isNotEmpty &&
                             !todoPagado) ...[
                           const SizedBox(height: 3),

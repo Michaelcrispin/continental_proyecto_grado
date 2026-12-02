@@ -100,7 +100,7 @@ class SeleccionarCategoriaScreen extends StatelessWidget {
           // 2. LISTA DE CATEGORÍAS EN TARJETAS MÁS GRANDES
           Expanded(
             child: ListView(
-              physics: const BouncingScrollPhysics(),
+              physics: const ClampingScrollPhysics(),
               padding: const EdgeInsets.fromLTRB(16, 20, 16, 30),
               children: [
                 // Título de selección y subtítulo

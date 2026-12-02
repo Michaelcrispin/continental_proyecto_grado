@@ -34,6 +34,7 @@ class EconomiaRepo {
   /// total recaudado, total pendiente, conductores que pagaron y estado ('en_cobro', 'pendiente', 'completada').
   Future<List<Map<String, dynamic>>> listarCuotasConResumen() async {
     final db = await _dh.database;
+    final hoy = DateTime.now().toIso8601String().substring(0, 10);
     final sql = '''
       SELECT 
         t.id_tipo_cuota,
@@ -65,19 +66,51 @@ class EconomiaRepo {
           FROM cuota q4
           WHERE q4.id_tipo_cuota = t.id_tipo_cuota
             AND (q4.monto - q4.monto_pagado) > 0.001
-        ) AS cant_deben
+        ) AS cant_deben,
+        (
+          SELECT COUNT(DISTINCT q5.id_conductor)
+          FROM cuota q5
+          WHERE q5.id_tipo_cuota = t.id_tipo_cuota
+            AND LOWER(COALESCE(t.categoria, '')) IN ('canaston', 'pasanaco')
+            AND LOWER(COALESCE(q5.estado, 'pendiente')) IN ('pendiente', 'parcial')
+            AND (q5.monto - q5.monto_pagado) > 0.001
+            AND q5.fecha_vencimiento IS NOT NULL
+            AND TRIM(q5.fecha_vencimiento) != ''
+            AND SUBSTR(TRIM(q5.fecha_vencimiento), 1, 10) = ?
+        ) AS pendientes_cobro_hoy,
+        (
+          SELECT COUNT(DISTINCT q6.id_conductor)
+          FROM cuota q6
+          WHERE q6.id_tipo_cuota = t.id_tipo_cuota
+            AND LOWER(COALESCE(t.categoria, '')) IN ('canaston', 'pasanaco')
+            AND LOWER(COALESCE(q6.estado, 'pendiente')) IN ('pendiente', 'parcial')
+            AND (q6.monto - q6.monto_pagado) > 0.001
+            AND q6.fecha_vencimiento IS NOT NULL
+            AND TRIM(q6.fecha_vencimiento) != ''
+            AND SUBSTR(TRIM(q6.fecha_vencimiento), 1, 10) < ?
+        ) AS pendientes_atrasados
       FROM tipo_cuota t
       LEFT JOIN cuota q ON q.id_tipo_cuota = t.id_tipo_cuota
       WHERE t.activo = 1
       GROUP BY t.id_tipo_cuota
-      ORDER BY t.created_at DESC, t.nombre ASC
+      ORDER BY (
+        CASE
+          WHEN pendientes_cobro_hoy > 0 THEN 0
+          WHEN pendientes_atrasados > 0 THEN 1
+          ELSE 2
+        END
+      ) ASC, t.created_at DESC, t.nombre ASC
     ''';
-    final rows = await db.rawQuery(sql);
+    final rows = await db.rawQuery(sql, [hoy, hoy]);
     return rows.map((r) {
       final totalAsignados = (r['total_asignados'] as num?)?.toInt() ?? 0;
       final totalPagado = (r['total_pagado'] as num?)?.toDouble() ?? 0.0;
       final cantDeben = (r['cant_deben'] as num?)?.toInt() ?? 0;
       final cantPagados = (r['cant_pagados'] as num?)?.toInt() ?? 0;
+      final pendientesCobroHoy =
+          (r['pendientes_cobro_hoy'] as num?)?.toInt() ?? 0;
+      final pendientesAtrasados =
+          (r['pendientes_atrasados'] as num?)?.toInt() ?? 0;
 
       String estado;
       if (totalAsignados == 0 || totalPagado <= 0.001) {
@@ -90,6 +123,9 @@ class EconomiaRepo {
 
       final map = Map<String, dynamic>.from(r);
       map['estado_calculado'] = estado;
+      map['cobrar_hoy'] = pendientesCobroHoy > 0;
+      map['pendiente_cobro'] =
+          pendientesCobroHoy == 0 && pendientesAtrasados > 0;
       return map;
     }).toList();
   }
@@ -629,7 +665,44 @@ class EconomiaRepo {
     );
   }
 
-  /// Obtiene la información completa de un pago/recibo para previsualización e impresión en PDF.
+  /// Calcula el desglose acumulado de pagos de una cuota separados por método
+  /// (cuánto se pagó en Efectivo, cuánto por QR y la suma total acumulada).
+  Future<Map<String, double>> obtenerDesgloseMetodosCuota(
+    String idCuota, {
+    Transaction? txn,
+  }) async {
+    final executor = txn ?? await _dh.database;
+    final rows = await executor.rawQuery(
+      '''
+      SELECT LOWER(COALESCE(metodo, 'efectivo')) AS metodo,
+             COALESCE(SUM(monto), 0) AS total
+      FROM pago
+      WHERE id_cuota = ?
+      GROUP BY LOWER(COALESCE(metodo, 'efectivo'))
+    ''',
+      [idCuota],
+    );
+
+    double efectivo = 0.0;
+    double qr = 0.0;
+    for (final r in rows) {
+      final m = r['metodo']?.toString().toLowerCase() ?? 'efectivo';
+      final t = (r['total'] as num?)?.toDouble() ?? 0.0;
+      if (m == 'qr') {
+        qr += t;
+      } else {
+        efectivo += t;
+      }
+    }
+    return {
+      'efectivo': efectivo,
+      'qr': qr,
+      'total_acumulado': efectivo + qr,
+    };
+  }
+
+  /// Obtiene la información completa de un pago/recibo para previsualización e impresión en PDF,
+  /// incluyendo el desglose acumulado de Efectivo y QR si la cuota tuvo pagos mixtos.
   Future<Map<String, dynamic>?> obtenerDatosReciboPorPago({
     String? idPago,
     String? idCuota,
@@ -668,7 +741,15 @@ class EconomiaRepo {
     );
 
     if (rows.isEmpty) return null;
-    return Map<String, dynamic>.from(rows.first);
+    final data = Map<String, dynamic>.from(rows.first);
+    final idC = data['id_cuota']?.toString() ?? '';
+    if (idC.isNotEmpty) {
+      final desglose = await obtenerDesgloseMetodosCuota(idC);
+      data['desglose_efectivo'] = desglose['efectivo'] ?? 0.0;
+      data['desglose_qr'] = desglose['qr'] ?? 0.0;
+      data['total_acumulado_cuota'] = desglose['total_acumulado'] ?? 0.0;
+    }
+    return data;
   }
 
   /// Registra el cobro a un conductor distribuyendo el monto en orden cronológico (FIFO)
@@ -826,6 +907,11 @@ class EconomiaRepo {
         whereArgs: [idTipoCuota],
       )).first;
 
+      // Calculamos el desglose acumulado de Efectivo y QR de la cuota cobrada para el recibo
+      final desglose = primerIdCuota.isNotEmpty
+          ? await obtenerDesgloseMetodosCuota(primerIdCuota, txn: txn)
+          : const {'efectivo': 0.0, 'qr': 0.0, 'total_acumulado': 0.0};
+
       return {
         'id_pago': primerIdPago,
         'id_cuota': primerIdCuota,
@@ -838,6 +924,9 @@ class EconomiaRepo {
           double.infinity,
         ),
         'metodo': metodo,
+        'desglose_efectivo': desglose['efectivo'] ?? 0.0,
+        'desglose_qr': desglose['qr'] ?? 0.0,
+        'total_acumulado_cuota': desglose['total_acumulado'] ?? montoACobrar,
         'conductor_nombre': cond['nombre'],
         'conductor_ci': cond['ci'],
         'tipo_nombre': tipo['nombre'],
@@ -984,6 +1073,9 @@ class EconomiaRepo {
 
       final nuevoSaldo = (totalDeuda - nuevoPagado).clamp(0.0, double.infinity);
 
+      // Calculamos cuánto lleva pagado esta cuota en Efectivo y cuánto por QR
+      final desglose = await obtenerDesgloseMetodosCuota(idCuota, txn: txn);
+
       // 5. Retornar paquete de confirmación completo para mostrar/imprimir recibo
       return {
         'id_pago': idPago,
@@ -992,6 +1084,9 @@ class EconomiaRepo {
         'hora': now.length >= 19 ? now.substring(11, 19) : '',
         'monto_pagado': monto,
         'metodo': metodo,
+        'desglose_efectivo': desglose['efectivo'] ?? 0.0,
+        'desglose_qr': desglose['qr'] ?? 0.0,
+        'total_acumulado_cuota': desglose['total_acumulado'] ?? nuevoPagado,
         'observacion': observacion,
         'id_cuota': idCuota,
         'tipo_nombre': cuota['tipo_nombre'],
@@ -1376,11 +1471,11 @@ class EconomiaRepo {
     final condiciones = <String>[];
     final args = <Object?>[];
     if (fechaDesde != null && fechaDesde.isNotEmpty) {
-      condiciones.add('p.fecha >= ?');
+      condiciones.add('SUBSTR(p.fecha, 1, 10) >= ?');
       args.add(fechaDesde);
     }
     if (fechaHasta != null && fechaHasta.isNotEmpty) {
-      condiciones.add('p.fecha <= ?');
+      condiciones.add('SUBSTR(p.fecha, 1, 10) <= ?');
       args.add(fechaHasta);
     }
     final wherePago = condiciones.isEmpty
@@ -1401,7 +1496,7 @@ class EconomiaRepo {
 
     // 2. Recaudado hoy (independiente del filtro).
     final hoyRes = await db.rawQuery(
-      'SELECT COALESCE(SUM(monto), 0) AS total FROM pago WHERE fecha = ?',
+      'SELECT COALESCE(SUM(monto), 0) AS total FROM pago WHERE SUBSTR(fecha, 1, 10) = ?',
       [hoy],
     );
     final recaudadoHoy = (hoyRes.first['total'] as num?)?.toDouble() ?? 0.0;
@@ -1479,52 +1574,73 @@ class EconomiaRepo {
       });
     }
 
-    // 6. Recaudado y pendiente por tipo de cuota.
+    // 6. Recaudado y pendiente por tipo de cuota (incluye id_tipo_cuota y categoría
+    // para abrir el dashboard individual de cada cuota al tocarla).
     final pagosPorTipo = await db.rawQuery('''
       SELECT
+        t.id_tipo_cuota,
         t.nombre AS tipo_nombre,
+        t.categoria,
+        t.descripcion,
+        t.monto_sugerido,
         COALESCE(SUM(p.monto), 0) AS recaudado,
         COUNT(p.id_pago) AS pagos
       FROM pago p
       JOIN cuota q ON q.id_cuota = p.id_cuota
       JOIN tipo_cuota t ON t.id_tipo_cuota = q.id_tipo_cuota
       $wherePago
-      GROUP BY t.id_tipo_cuota, t.nombre
+      GROUP BY t.id_tipo_cuota, t.nombre, t.categoria, t.descripcion, t.monto_sugerido
     ''', args);
 
     final pendientePorTipo = await db.rawQuery('''
       SELECT
+        t.id_tipo_cuota,
         t.nombre AS tipo_nombre,
+        t.categoria,
+        t.descripcion,
+        t.monto_sugerido,
         COALESCE(SUM(q.monto - COALESCE(q.monto_pagado, 0)), 0) AS pendiente
       FROM tipo_cuota t
       JOIN cuota q ON q.id_tipo_cuota = t.id_tipo_cuota
       WHERE LOWER(q.estado) IN ('pendiente', 'parcial')
         AND (q.monto - COALESCE(q.monto_pagado, 0)) > 0.001
-      GROUP BY t.id_tipo_cuota, t.nombre
+      GROUP BY t.id_tipo_cuota, t.nombre, t.categoria, t.descripcion, t.monto_sugerido
     ''');
 
     final tipos = <String, Map<String, dynamic>>{};
     for (final r in pagosPorTipo) {
+      final idTipo = r['id_tipo_cuota']?.toString() ?? '';
       final nombre = r['tipo_nombre']?.toString() ?? 'Sin nombre';
-      tipos[nombre] = {
+      final key = idTipo.isNotEmpty ? idTipo : nombre;
+      tipos[key] = {
+        'id_tipo_cuota': idTipo,
         'tipo_nombre': nombre,
+        'categoria': r['categoria']?.toString() ?? '',
+        'descripcion': r['descripcion']?.toString() ?? '',
+        'monto_sugerido': (r['monto_sugerido'] as num?)?.toDouble() ?? 0.0,
         'recaudado': (r['recaudado'] as num?)?.toDouble() ?? 0.0,
         'pendiente': 0.0,
         'pagos': (r['pagos'] as num?)?.toInt() ?? 0,
       };
     }
     for (final r in pendientePorTipo) {
+      final idTipo = r['id_tipo_cuota']?.toString() ?? '';
       final nombre = r['tipo_nombre']?.toString() ?? 'Sin nombre';
+      final key = idTipo.isNotEmpty ? idTipo : nombre;
       final actual =
-          tipos[nombre] ??
+          tipos[key] ??
           {
+            'id_tipo_cuota': idTipo,
             'tipo_nombre': nombre,
+            'categoria': r['categoria']?.toString() ?? '',
+            'descripcion': r['descripcion']?.toString() ?? '',
+            'monto_sugerido': (r['monto_sugerido'] as num?)?.toDouble() ?? 0.0,
             'recaudado': 0.0,
             'pendiente': 0.0,
             'pagos': 0,
           };
       actual['pendiente'] = (r['pendiente'] as num?)?.toDouble() ?? 0.0;
-      tipos[nombre] = actual;
+      tipos[key] = actual;
     }
     final porTipo = tipos.values.toList()
       ..sort((a, b) {
@@ -1533,15 +1649,24 @@ class EconomiaRepo {
         return rb.compareTo(ra);
       });
 
-    // 7. Recaudado por método de pago.
+    // 7. Recaudado por método de pago (incluye total en Bs., cantidad de pagos y conductores únicos).
     final porMetodo = await db.rawQuery('''
       SELECT
-        LOWER(COALESCE(p.metodo, 'efectivo')) AS metodo,
+        CASE
+          WHEN LOWER(TRIM(COALESCE(p.metodo, ''))) LIKE '%qr%' THEN 'qr'
+          ELSE 'efectivo'
+        END AS metodo,
         COALESCE(SUM(p.monto), 0) AS total,
-        COUNT(p.id_pago) AS pagos
+        COUNT(p.id_pago) AS pagos,
+        COUNT(DISTINCT q.id_conductor) AS personas
       FROM pago p
+      LEFT JOIN cuota q ON q.id_cuota = p.id_cuota
       $wherePago
-      GROUP BY LOWER(COALESCE(p.metodo, 'efectivo'))
+      GROUP BY
+        CASE
+          WHEN LOWER(TRIM(COALESCE(p.metodo, ''))) LIKE '%qr%' THEN 'qr'
+          ELSE 'efectivo'
+        END
       ORDER BY total DESC
     ''', args);
 
@@ -1791,13 +1916,14 @@ class EconomiaRepo {
       });
     }
 
-    // 7. Recaudación por método de pago.
+    // 7. Recaudación por método de pago (total en Bs., pagos y conductores únicos por método).
     final porMetodo = await db.rawQuery(
       '''
       SELECT
         LOWER(COALESCE(p.metodo, 'efectivo')) AS metodo,
         COALESCE(SUM(p.monto), 0) AS total,
-        COUNT(p.id_pago) AS pagos
+        COUNT(p.id_pago) AS pagos,
+        COUNT(DISTINCT q.id_conductor) AS personas
       FROM pago p
       JOIN cuota q ON q.id_cuota = p.id_cuota
       WHERE q.id_tipo_cuota = ?
@@ -2369,6 +2495,7 @@ class EconomiaRepo {
         c.nombre AS conductor_nombre,
         c.ci AS conductor_ci,
         c.foto AS conductor_foto,
+        c.telefono AS conductor_telefono,
         c.numero_interno AS conductor_interno,
         c.grupo AS conductor_grupo
       FROM participante_pasanaco pp
@@ -2826,6 +2953,7 @@ class EconomiaRepo {
         c.nombre AS conductor_nombre,
         c.ci AS conductor_ci,
         c.foto AS conductor_foto,
+        c.telefono AS conductor_telefono,
         c.numero_interno AS conductor_interno,
         c.grupo AS conductor_grupo,
         (q.monto - COALESCE(q.monto_pagado, 0)) AS saldo,
@@ -3109,40 +3237,73 @@ class EconomiaRepo {
   // MÓDULO INFORMATIVO DE CUOTAS PARA CONDUCTORES Y SUPERVISORES
   // ===========================================================================
 
-  /// Total que debe un conductor, cantidad de cuotas pendientes y vencidas.
+  /// Total que DEBE actualmente un conductor (cuotas atrasadas o multas inmediatas),
+  /// además de separar claramente lo que **toca pagar hoy** (`vencen_hoy` / `monto_hoy`)
+  /// y las cuotas futuras (`programadas`).
   Future<Map<String, dynamic>> resumenDeudaConductor(String idConductor) async {
     final db = await _dh.database;
+    final hoy = DateTime.now().toIso8601String().substring(0, 10);
+    // Condición SQL de deuda atrasada: sin fecha futura (multas) o fecha_vencimiento < hoy
+    const condDeuda =
+        "((fecha_vencimiento IS NULL OR TRIM(fecha_vencimiento) = '') OR SUBSTR(fecha_vencimiento, 1, 10) < ?)";
+    const condHoy =
+        "(fecha_vencimiento IS NOT NULL AND TRIM(fecha_vencimiento) != '' AND SUBSTR(fecha_vencimiento, 1, 10) = ?)";
     final res = await db.rawQuery('''
-      SELECT COALESCE(SUM(monto - monto_pagado), 0) AS debe_total,
-             COUNT(*) AS cuotas_pendientes,
-             COALESCE(SUM(CASE WHEN fecha_vencimiento < DATE('now','localtime') THEN 1 ELSE 0 END), 0) AS vencidas
+      SELECT COALESCE(SUM(CASE WHEN $condDeuda THEN (monto - monto_pagado) ELSE 0 END), 0) AS debe_total,
+             COALESCE(SUM(CASE WHEN $condDeuda THEN 1 ELSE 0 END), 0) AS cuotas_pendientes,
+             COALESCE(SUM(CASE WHEN fecha_vencimiento IS NOT NULL AND TRIM(fecha_vencimiento) != '' AND SUBSTR(fecha_vencimiento, 1, 10) < ? THEN 1 ELSE 0 END), 0) AS vencidas,
+             COALESCE(SUM(CASE WHEN $condHoy THEN 1 ELSE 0 END), 0) AS vencen_hoy,
+             COALESCE(SUM(CASE WHEN $condHoy THEN (monto - monto_pagado) ELSE 0 END), 0) AS monto_hoy,
+             COALESCE(SUM(CASE WHEN fecha_vencimiento IS NOT NULL AND TRIM(fecha_vencimiento) != '' AND SUBSTR(fecha_vencimiento, 1, 10) > ? THEN 1 ELSE 0 END), 0) AS programadas
       FROM cuota
       WHERE id_conductor = ?
         AND estado IN ('pendiente','parcial')
-    ''', [idConductor]);
+    ''', [hoy, hoy, hoy, hoy, hoy, hoy, idConductor]);
 
     if (res.isEmpty) {
-      return {'debe_total': 0.0, 'cuotas_pendientes': 0, 'vencidas': 0};
+      return {
+        'debe_total': 0.0,
+        'cuotas_pendientes': 0,
+        'vencidas': 0,
+        'vencen_hoy': 0,
+        'monto_hoy': 0.0,
+        'programadas': 0,
+      };
     }
     return {
       'debe_total': (res.first['debe_total'] as num?)?.toDouble() ?? 0.0,
       'cuotas_pendientes':
           (res.first['cuotas_pendientes'] as num?)?.toInt() ?? 0,
       'vencidas': (res.first['vencidas'] as num?)?.toInt() ?? 0,
+      'vencen_hoy': (res.first['vencen_hoy'] as num?)?.toInt() ?? 0,
+      'monto_hoy': (res.first['monto_hoy'] as num?)?.toDouble() ?? 0.0,
+      'programadas': (res.first['programadas'] as num?)?.toInt() ?? 0,
     };
   }
 
   /// Lista de cuotas de un conductor agrupadas por concepto (tipo de cuota).
+  /// Separa el total del plan (`total` y `pagado`), la deuda atrasada (`saldo`),
+  /// lo que toca pagar hoy (`vencen_hoy` y `monto_hoy`) y la próxima fecha (`proxima_fecha`).
   Future<List<Map<String, dynamic>>> cuotasAgrupadasConductor(
     String idConductor,
   ) async {
     final db = await _dh.database;
+    final hoy = DateTime.now().toIso8601String().substring(0, 10);
+    // Solo cuenta como deuda atrasada si ya pasó la fecha de pago (< hoy) o es multa sin fecha futura
+    const condDeuda =
+        "q.estado IN ('pendiente','parcial') AND ((q.fecha_vencimiento IS NULL OR TRIM(q.fecha_vencimiento) = '') OR SUBSTR(q.fecha_vencimiento, 1, 10) < ?)";
+    const condHoy =
+        "q.estado IN ('pendiente','parcial') AND q.fecha_vencimiento IS NOT NULL AND TRIM(q.fecha_vencimiento) != '' AND SUBSTR(q.fecha_vencimiento, 1, 10) = ?";
     return await db.rawQuery('''
       SELECT t.id_tipo_cuota, t.nombre, t.categoria, t.descripcion,
              COALESCE(SUM(q.monto), 0) AS total,
              COALESCE(SUM(q.monto_pagado), 0) AS pagado,
-             COALESCE(SUM(q.monto - q.monto_pagado), 0) AS saldo,
-             COALESCE(SUM(CASE WHEN q.fecha_vencimiento < DATE('now','localtime') AND q.estado IN ('pendiente','parcial') THEN 1 ELSE 0 END), 0) AS vencidas,
+             COALESCE(SUM(CASE WHEN $condDeuda THEN (q.monto - q.monto_pagado) ELSE 0 END), 0) AS saldo,
+             COALESCE(SUM(q.monto - q.monto_pagado), 0) AS saldo_total_plan,
+             COALESCE(SUM(CASE WHEN q.fecha_vencimiento IS NOT NULL AND TRIM(q.fecha_vencimiento) != '' AND SUBSTR(q.fecha_vencimiento, 1, 10) < ? AND q.estado IN ('pendiente','parcial') THEN 1 ELSE 0 END), 0) AS vencidas,
+             COALESCE(SUM(CASE WHEN $condHoy THEN 1 ELSE 0 END), 0) AS vencen_hoy,
+             COALESCE(SUM(CASE WHEN $condHoy THEN (q.monto - q.monto_pagado) ELSE 0 END), 0) AS monto_hoy,
+             MIN(CASE WHEN q.estado IN ('pendiente','parcial') AND q.fecha_vencimiento IS NOT NULL AND TRIM(q.fecha_vencimiento) != '' AND SUBSTR(q.fecha_vencimiento, 1, 10) >= ? THEN SUBSTR(q.fecha_vencimiento, 1, 10) END) AS proxima_fecha,
              COUNT(*) AS total_cuotas,
              COALESCE(SUM(CASE WHEN q.estado = 'pagado' THEN 1 ELSE 0 END), 0) AS pagadas,
              MAX(q.fecha_vencimiento) AS ultima_fecha
@@ -3150,8 +3311,8 @@ class EconomiaRepo {
       JOIN tipo_cuota t ON t.id_tipo_cuota = q.id_tipo_cuota
       WHERE q.id_conductor = ? AND q.estado != 'anulado'
       GROUP BY t.id_tipo_cuota
-      ORDER BY saldo DESC, t.nombre ASC
-    ''', [idConductor]);
+      ORDER BY saldo DESC, monto_hoy DESC, proxima_fecha ASC, t.nombre ASC
+    ''', [hoy, hoy, hoy, hoy, hoy, idConductor]);
   }
 
   /// Cronograma de cuotas de un conductor dentro de un tipo de cuota específico.
@@ -3161,13 +3322,93 @@ class EconomiaRepo {
   ) async {
     final db = await _dh.database;
     return await db.rawQuery('''
-      SELECT q.id_cuota, q.concepto, q.monto, q.monto_pagado,
+      SELECT q.id_cuota, q.id_ronda, q.concepto, q.monto, q.monto_pagado,
              (q.monto - q.monto_pagado) AS saldo,
              q.fecha, q.fecha_vencimiento, q.estado
       FROM cuota q
       WHERE q.id_conductor = ? AND q.id_tipo_cuota = ? AND q.estado != 'anulado'
       ORDER BY COALESCE(q.fecha_vencimiento, q.fecha) ASC, q.created_at ASC
     ''', [idConductor, idTipoCuota]);
+  }
+
+  /// Devuelve las rondas de Pasanaku pendientes donde [idConductor] es el beneficiario
+  /// que recogerá el pozo. Marca `es_turno_actual = true` cuando ya estamos dentro de su
+  /// semana de cobro/entrega (6 días antes de `fecha_limite` en adelante) para mostrarle
+  /// el recordatorio en la vista "Mis cuotas".
+  Future<List<Map<String, dynamic>>> obtenerTurnosPasanacoConductor(
+    String idConductor,
+  ) async {
+    final db = await _dh.database;
+    final rows = await db.rawQuery('''
+      SELECT
+        rp.id_ronda,
+        rp.id_pasanaco,
+        rp.numero_ronda,
+        rp.fecha_limite,
+        rp.fecha_entrega_programada,
+        rp.monto_total,
+        rp.estado,
+        p.nombre AS pasanaco_nombre,
+        p.id_tipo_cuota,
+        COALESCE((
+          SELECT SUM(q.monto_pagado)
+          FROM cuota q
+          WHERE q.id_ronda = rp.id_ronda AND q.estado != 'anulado'
+        ), 0) AS recaudado,
+        COALESCE((
+          SELECT SUM(CASE WHEN q.estado = 'pagado' THEN 1 ELSE 0 END)
+          FROM cuota q
+          WHERE q.id_ronda = rp.id_ronda AND q.estado != 'anulado'
+        ), 0) AS aportes_pagados,
+        COALESCE((
+          SELECT COUNT(*)
+          FROM cuota q
+          WHERE q.id_ronda = rp.id_ronda AND q.estado != 'anulado'
+        ), 0) AS total_aportes
+      FROM ronda_pasanaco rp
+      JOIN pasanaco p ON p.id_pasanaco = rp.id_pasanaco
+      WHERE rp.id_conductor_beneficiario = ?
+        AND LOWER(rp.estado) != 'entregada'
+        AND LOWER(p.estado) != 'finalizado'
+      ORDER BY COALESCE(rp.fecha_entrega_programada, rp.fecha_limite) ASC
+    ''', [idConductor]);
+
+    final ahora = DateTime.now();
+    final hoy = DateTime(ahora.year, ahora.month, ahora.day);
+    final hoyIso =
+        '${hoy.year.toString().padLeft(4, '0')}-${hoy.month.toString().padLeft(2, '0')}-${hoy.day.toString().padLeft(2, '0')}';
+
+    return rows.map((raw) {
+      final m = Map<String, dynamic>.from(raw);
+      final fechaLimiteStr = (m['fecha_limite'] ?? '').toString().trim();
+      final fechaEntregaStr =
+          (m['fecha_entrega_programada'] ?? '').toString().trim();
+
+      bool esTurnoActual = false;
+      bool esDiaEntrega = false;
+      if (fechaLimiteStr.length >= 10) {
+        final partes = fechaLimiteStr.substring(0, 10).split('-');
+        if (partes.length == 3) {
+          final y = int.tryParse(partes[0]);
+          final mo = int.tryParse(partes[1]);
+          final d = int.tryParse(partes[2]);
+          if (y != null && mo != null && d != null) {
+            final fechaLimite = DateTime(y, mo, d);
+            // Misma regla exacta que en Pasanaku: el turno pasa a activo el mismo día de su fecha de pago
+            esTurnoActual = !hoy.isBefore(fechaLimite);
+          }
+        }
+      }
+      if (fechaEntregaStr.length >= 10 &&
+          fechaEntregaStr.substring(0, 10) == hoyIso) {
+        esDiaEntrega = true;
+        esTurnoActual = true;
+      }
+
+      m['es_turno_actual'] = esTurnoActual;
+      m['es_dia_entrega'] = esDiaEntrega;
+      return m;
+    }).toList();
   }
 
   /// Historial de pagos realizados por un conductor para un tipo de cuota específico.
@@ -3177,7 +3418,7 @@ class EconomiaRepo {
   ) async {
     final db = await _dh.database;
     return await db.rawQuery('''
-      SELECT p.id_pago, p.nro_recibo, p.fecha, p.metodo,
+      SELECT p.id_pago, p.id_cuota, p.nro_recibo, p.fecha, p.metodo,
              p.monto AS monto_pagado, p.monto, p.observacion,
              p.created_at, q.concepto, t.nombre AS tipo_nombre,
              c.nombre AS conductor_nombre, c.ci AS conductor_ci,
@@ -3193,13 +3434,18 @@ class EconomiaRepo {
   }
 
   /// Resumen general de choferes para la vista del Supervisor (solo lectura).
+  /// Solo suma como deuda (`debe`) las cuotas cuya fecha de pago ya pasó (< hoy)
+  /// o multas inmediatas sin fecha futura.
   Future<List<Map<String, dynamic>>> resumenChoferesSupervisor() async {
     final db = await _dh.database;
+    final hoy = DateTime.now().toIso8601String().substring(0, 10);
+    const condDeuda =
+        "((q.fecha_vencimiento IS NULL OR TRIM(q.fecha_vencimiento) = '') OR SUBSTR(q.fecha_vencimiento, 1, 10) < ?)";
     return await db.rawQuery('''
       SELECT c.id_conductor, c.nombre, c.numero_interno, c.telefono, c.ci, c.foto,
-             COALESCE(SUM(q.monto - q.monto_pagado), 0) AS debe,
-             COALESCE(SUM(CASE WHEN q.fecha_vencimiento < DATE('now','localtime') AND q.estado IN ('pendiente','parcial') THEN 1 ELSE 0 END), 0) AS vencidas,
-             COALESCE(COUNT(CASE WHEN q.estado IN ('pendiente','parcial') THEN 1 END), 0) AS cuotas_debe,
+             COALESCE(SUM(CASE WHEN q.id_cuota IS NOT NULL AND $condDeuda THEN (q.monto - q.monto_pagado) ELSE 0 END), 0) AS debe,
+             COALESCE(SUM(CASE WHEN q.fecha_vencimiento IS NOT NULL AND TRIM(q.fecha_vencimiento) != '' AND SUBSTR(q.fecha_vencimiento, 1, 10) < ? AND q.estado IN ('pendiente','parcial') THEN 1 ELSE 0 END), 0) AS vencidas,
+             COALESCE(SUM(CASE WHEN q.id_cuota IS NOT NULL AND $condDeuda THEN 1 ELSE 0 END), 0) AS cuotas_debe,
              COUNT(q.id_cuota) AS total_cuotas_asignadas
       FROM conductor c
       LEFT JOIN cuota q ON q.id_conductor = c.id_conductor
@@ -3207,6 +3453,6 @@ class EconomiaRepo {
       WHERE c.estado = 'activo'
       GROUP BY c.id_conductor
       ORDER BY debe DESC, c.numero_interno ASC, c.nombre ASC
-    ''');
+    ''', [hoy, hoy, hoy]);
   }
 }

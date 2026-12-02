@@ -3,11 +3,109 @@ import 'package:flutter/services.dart';
 import '../core/permisos.dart';
 import '../services/economia_repo.dart';
 import '../services/sesion_service.dart';
+import '../services/supabase_sync_service.dart';
 import '../widgets/avatar_conductor.dart';
 import 'crear_reunion_screen.dart';
 import 'cuotas/cuota_detalle_screen.dart';
 
 const _kVerdeOscuro = Color(0xFF02634C);
+
+/// Parsea la fecha (y hora opcional) de una reunión guardada como `YYYY-MM-DD` o `YYYY-MM-DD HH:mm`.
+DateTime? _parseFechaHoraReunion(String? fechaIso) {
+  if (fechaIso == null || fechaIso.trim().length < 10) return null;
+  try {
+    final limpia = fechaIso.trim();
+    final partesFecha = limpia.substring(0, 10).split('-');
+    if (partesFecha.length != 3) return null;
+    final y = int.parse(partesFecha[0]);
+    final m = int.parse(partesFecha[1]);
+    final d = int.parse(partesFecha[2]);
+
+    // Si además viene la hora (`YYYY-MM-DD HH:mm`), la incluimos en el DateTime
+    if (limpia.length >= 16) {
+      final partesHora = limpia.substring(11, 16).split(':');
+      if (partesHora.length == 2) {
+        return DateTime(
+          y,
+          m,
+          d,
+          int.parse(partesHora[0]),
+          int.parse(partesHora[1]),
+        );
+      }
+    }
+    return DateTime(y, m, d);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Indica si el texto de fecha guardado incluye hora (`YYYY-MM-DD HH:mm`).
+bool _tieneHoraReunion(String? fechaIso) =>
+    fechaIso != null && fechaIso.trim().length >= 16;
+
+/// Calcula cuántos días calendario faltan desde hoy hasta la fecha de la reunión.
+int _diasFaltantesParaReunion(String? fechaIso) {
+  final dt = _parseFechaHoraReunion(fechaIso);
+  if (dt == null) return 0;
+  final fechaSoloDia = DateTime(dt.year, dt.month, dt.day);
+  final ahora = DateTime.now();
+  final hoy = DateTime(ahora.year, ahora.month, ahora.day);
+  return fechaSoloDia.difference(hoy).inDays;
+}
+
+/// Devuelve true si todavía no llega el momento (día u hora) programado de la reunión.
+/// - Si la reunión tiene hora (`YYYY-MM-DD HH:mm`), compara contra la fecha y hora actuales.
+/// - Si solo tiene fecha (`YYYY-MM-DD`), compara contra el día de hoy.
+bool _esReunionAunFutura(String? fechaIso) {
+  final dt = _parseFechaHoraReunion(fechaIso);
+  if (dt == null) return false;
+  final ahora = DateTime.now();
+  if (_tieneHoraReunion(fechaIso)) {
+    return dt.isAfter(ahora);
+  }
+  return _diasFaltantesParaReunion(fechaIso) > 0;
+}
+
+/// Genera un texto amigable con el tiempo que falta (ej. "Falta 1 día", "Faltan 2h 15m" o "Faltan 30 min").
+String _textoTiempoRestanteReunion(String? fechaIso) {
+  final dias = _diasFaltantesParaReunion(fechaIso);
+  if (dias >= 1) {
+    return dias == 1 ? 'Falta 1 día' : 'Faltan $dias días';
+  }
+  final dt = _parseFechaHoraReunion(fechaIso);
+  if (dt == null) return 'Programada';
+  final diff = dt.difference(DateTime.now());
+  if (diff.inMinutes <= 0) return 'Próximamente';
+  final horas = diff.inHours;
+  final mins = diff.inMinutes % 60;
+  if (horas > 0 && mins > 0) return 'Falta ${horas}h ${mins}m';
+  if (horas > 0) return horas == 1 ? 'Falta 1 hora' : 'Faltan $horas horas';
+  return mins == 1 ? 'Falta 1 min' : 'Faltan $mins min';
+}
+
+/// Mensaje corto según falten días o solo horas del mismo día.
+String _tituloEsperaReunion(String? fechaIso) {
+  return _diasFaltantesParaReunion(fechaIso) >= 1
+      ? 'Aún falta para el día de la reunión'
+      : 'Aún falta para la hora de la reunión';
+}
+
+/// Convierte `YYYY-MM-DD` o `YYYY-MM-DD HH:mm` a formato legible `dd/MM/yyyy` o `dd/MM/yyyy • HH:mm hrs`.
+String _formatearFechaReunion(String? fechaIso) {
+  if (fechaIso == null || fechaIso.trim().length < 10) {
+    return fechaIso ?? '';
+  }
+  final limpia = fechaIso.trim();
+  final partes = limpia.substring(0, 10).split('-');
+  if (partes.length != 3) return fechaIso;
+  final fechaFmt = '${partes[2]}/${partes[1]}/${partes[0]}';
+  if (_tieneHoraReunion(limpia)) {
+    final hora = limpia.substring(11, 16);
+    return '$fechaFmt • $hora hrs';
+  }
+  return fechaFmt;
+}
 
 /// Vista E10: Reuniones y Asambleas (Diseño corporativo idéntico a Cuotas)
 ///
@@ -36,17 +134,29 @@ class _ReunionesScreenState extends State<ReunionesScreen> {
   @override
   void initState() {
     super.initState();
+    SupabaseSyncService.instance.cambiosRemotosNotifier.addListener(
+      _onCambiosRemotos,
+    );
     _cargarReuniones();
   }
 
   @override
   void dispose() {
+    SupabaseSyncService.instance.cambiosRemotosNotifier.removeListener(
+      _onCambiosRemotos,
+    );
     _searchCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _cargarReuniones() async {
-    setState(() => _isLoading = true);
+  void _onCambiosRemotos() {
+    if (mounted) _cargarReuniones(silencioso: true);
+  }
+
+  Future<void> _cargarReuniones({bool silencioso = false}) async {
+    if (!silencioso) {
+      setState(() => _isLoading = true);
+    }
     try {
       final list = await EconomiaRepo.instance.listarReuniones();
       if (mounted) {
@@ -112,6 +222,20 @@ class _ReunionesScreenState extends State<ReunionesScreen> {
   }
 
   Future<void> _cerrarReunionConfirmar(Map<String, dynamic> r) async {
+    // Bloqueo de seguridad: no se puede cerrar ni multar una reunión cuya fecha u hora aún no llega
+    final fechaStr = r['fecha']?.toString();
+    if (_esReunionAunFutura(fechaStr)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '${_tituloEsperaReunion(fechaStr)} (${_formatearFechaReunion(fechaStr)}).',
+          ),
+          backgroundColor: const Color(0xFF2563EB),
+        ),
+      );
+      return;
+    }
+
     final faltas = (r['faltas'] as num?)?.toInt() ?? 0;
     final multa = (r['monto_multa'] as num?)?.toDouble() ?? 50.0;
     final totalMultas = faltas * multa;
@@ -530,6 +654,10 @@ class _ReunionesScreenState extends State<ReunionesScreen> {
     final multa = (r['monto_multa'] as num?)?.toDouble() ?? 50.0;
     final estado = r['estado']?.toString().toLowerCase() ?? 'pendiente';
     final esCerrada = estado == 'cerrada';
+    // Verificamos si la fecha u hora programada de la reunión todavía es futura
+    final esFutura = !esCerrada && _esReunionAunFutura(fecha);
+    final tiempoRestante = _textoTiempoRestanteReunion(fecha);
+    final fechaHoraLabel = _formatearFechaReunion(fecha);
     final idTipoCuota = r['id_tipo_cuota']?.toString();
 
     final presentes = (r['presentes'] as num?)?.toInt() ?? 0;
@@ -581,7 +709,9 @@ class _ReunionesScreenState extends State<ReunionesScreen> {
                       child: Icon(
                         esCerrada
                             ? Icons.gavel_rounded
-                            : Icons.groups_rounded,
+                            : esFutura
+                                ? Icons.event_rounded
+                                : Icons.groups_rounded,
                         color: _kVerdeOscuro,
                         size: 24,
                       ),
@@ -606,9 +736,12 @@ class _ReunionesScreenState extends State<ReunionesScreen> {
                           ),
                           const SizedBox(height: 2),
                           Text(
+                            // Si aún falta para la fecha/hora, mostramos el tiempo restante en lugar de "Control activo"
                             esCerrada
                                 ? 'Asamblea finalizada • $faltas faltas registradas'
-                                : 'Asamblea ordinaria • Control de asistencia activo',
+                                : esFutura
+                                    ? 'Programada • $tiempoRestante'
+                                    : 'Asamblea ordinaria • Control de asistencia activo',
                             style: const TextStyle(
                               fontSize: 13,
                               color: Color(0xFF64748B),
@@ -628,12 +761,15 @@ class _ReunionesScreenState extends State<ReunionesScreen> {
                                   color: _kVerdeOscuro,
                                 ),
                                 const SizedBox(width: 4),
-                                Text(
-                                  fecha,
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    color: _kVerdeOscuro,
-                                    fontWeight: FontWeight.w600,
+                                Flexible(
+                                  child: Text(
+                                    fechaHoraLabel,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: _kVerdeOscuro,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
                               ],
@@ -706,17 +842,22 @@ class _ReunionesScreenState extends State<ReunionesScreen> {
                                     Icon(
                                         esCerrada
                                             ? Icons.visibility_outlined
-                                            : Icons.how_to_reg_rounded,
+                                            : esFutura
+                                                ? Icons.schedule_rounded
+                                                : Icons.how_to_reg_rounded,
                                         color: _kVerdeOscuro,
                                         size: 18),
                                     const SizedBox(width: 8),
                                     Text(esCerrada
                                         ? 'Ver Asistencia'
-                                        : 'Llamar Lista'),
+                                        : esFutura
+                                            ? 'Ver Convocados'
+                                            : 'Llamar Lista'),
                                   ],
                                 ),
                               ),
-                              if (!esCerrada)
+                              // Solo permitir cerrar y multar cuando ya llegó el día de la reunión
+                              if (!esCerrada && !esFutura)
                                 const PopupMenuItem(
                                   value: 'cerrar',
                                   child: Row(
@@ -778,26 +919,38 @@ class _ReunionesScreenState extends State<ReunionesScreen> {
 
                 const SizedBox(height: 8),
 
-                // 3. Fila inferior: "X de Y asistieron" + Estado ("Completa" / "En curso")
+                // 3. Fila inferior: "X de Y asistieron" (o aviso si es futura) + Estado ("Completa" / "Programada" / "En curso")
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      '$presentes de $totalConductores choferes asistieron',
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        color: Color(0xFF64748B),
-                        fontWeight: FontWeight.w500,
+                    Flexible(
+                      child: Text(
+                        esFutura
+                            ? _tituloEsperaReunion(fecha)
+                            : '$presentes de $totalConductores choferes asistieron',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: Color(0xFF64748B),
+                          fontWeight: FontWeight.w500,
+                        ),
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
+                    const SizedBox(width: 8),
                     Text(
-                      esCerrada ? 'Completa' : 'En curso',
+                      esCerrada
+                          ? 'Completa'
+                          : esFutura
+                              ? 'Programada'
+                              : 'En curso',
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.bold,
                         color: esCerrada
                             ? _kVerdeOscuro
-                            : const Color(0xFFD97706),
+                            : esFutura
+                                ? const Color(0xFF2563EB)
+                                : const Color(0xFFD97706),
                       ),
                     ),
                   ],
@@ -921,7 +1074,7 @@ class _ReunionesScreenState extends State<ReunionesScreen> {
                         color: _kVerdeOscuro,
                         child: ListView.builder(
                           physics: const AlwaysScrollableScrollPhysics(
-                            parent: BouncingScrollPhysics(),
+                            parent: ClampingScrollPhysics(),
                           ),
                           padding: const EdgeInsets.fromLTRB(16, 0, 16, 85),
                           itemCount: _reunionesFiltradas.length,
@@ -1061,12 +1214,35 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
     });
   }
 
+  /// Verdadero si la reunión sigue abierta pero su fecha u hora programada aún es futura.
+  /// En ese caso se bloquea la marcación (P / F / L) y el cierre con multas.
+  bool get _esReunionFutura {
+    final esCerrada =
+        widget.reunion['estado']?.toString().toLowerCase() == 'cerrada';
+    return !esCerrada && _esReunionAunFutura(widget.reunion['fecha']?.toString());
+  }
+
   Future<void> _marcar(String idAsistencia, String nuevoEstado) async {
     final esCerrada =
         widget.reunion['estado']?.toString().toLowerCase() == 'cerrada';
     if (esCerrada) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Esta reunión ya fue cerrada.')),
+      );
+      return;
+    }
+
+    // Bloqueo: no permitir marcar Presente, Falta ni Licencia si aún falta para la fecha/hora de la reunión
+    if (_esReunionFutura) {
+      final fechaRaw = widget.reunion['fecha']?.toString();
+      final fechaFmt = _formatearFechaReunion(fechaRaw);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '${_tituloEsperaReunion(fechaRaw)} ($fechaFmt). La asistencia se habilitará al iniciar.',
+          ),
+          backgroundColor: const Color(0xFF2563EB),
+        ),
       );
       return;
     }
@@ -1093,7 +1269,8 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
   Future<void> _marcarTodos(String nuevoEstado) async {
     final esCerrada =
         widget.reunion['estado']?.toString().toLowerCase() == 'cerrada';
-    if (esCerrada) return;
+    // Tampoco permitir marcado masivo si la reunión aún es futura
+    if (esCerrada || _esReunionFutura) return;
 
     try {
       final idReunion = widget.reunion['id_reunion'].toString();
@@ -1116,6 +1293,21 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
   }
 
   Future<void> _cerrarDesdeAqui() async {
+    // Bloqueo de seguridad: no se puede finalizar ni generar multas antes de la fecha/hora de la reunión
+    if (_esReunionFutura) {
+      final fechaRaw = widget.reunion['fecha']?.toString();
+      final fechaFmt = _formatearFechaReunion(fechaRaw);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '${_tituloEsperaReunion(fechaRaw)} ($fechaFmt).',
+          ),
+          backgroundColor: const Color(0xFF2563EB),
+        ),
+      );
+      return;
+    }
+
     final faltas = _asistentes
         .where((a) => a['estado']?.toString().toLowerCase() == 'falta')
         .length;
@@ -1226,6 +1418,7 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
     final multa = (widget.reunion['monto_multa'] as num?)?.toDouble() ?? 50.0;
     final esCerrada =
         widget.reunion['estado']?.toString().toLowerCase() == 'cerrada';
+    final esFutura = _esReunionFutura;
 
     final total = _asistentes.length;
     final presentes = _asistentes
@@ -1249,19 +1442,29 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
             fecha: fecha,
             multa: multa,
             esCerrada: esCerrada,
+            esFutura: esFutura,
           ),
 
           const SizedBox(height: 12),
 
-          // 2. SUB-FILTROS HORIZONTALES (Todos, Presentes, Faltas, Licencias)
-          _buildFiltrosBar(
-            total: total,
-            presentes: presentes,
-            faltas: faltas,
-            licencias: licencias,
-          ),
-
-          const SizedBox(height: 10),
+          // 2. SI LA REUNIÓN ES FUTURA: mostramos aviso claro de espera y bloqueamos
+          // los botones P / F / L. Si ya llegó el día (o está cerrada), mostramos los filtros normales.
+          if (esFutura) ...[
+            _buildBannerReunionFutura(
+              fecha: fecha,
+              totalConvocados: total,
+            ),
+            const SizedBox(height: 10),
+          ] else ...[
+            // SUB-FILTROS HORIZONTALES (Todos, Presentes, Faltas, Licencias)
+            _buildFiltrosBar(
+              total: total,
+              presentes: presentes,
+              faltas: faltas,
+              licencias: licencias,
+            ),
+            const SizedBox(height: 10),
+          ],
 
           // 3. LISTADO DE CONDUCTORES EN EL FORMATO DE CONDUCTORCARD
           Expanded(
@@ -1275,8 +1478,13 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
                         color: _kVerdeOscuro,
                         onRefresh: _cargarAsistencia,
                         child: ListView.builder(
-                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 90),
-                          physics: const BouncingScrollPhysics(),
+                          padding: EdgeInsets.fromLTRB(
+                            16,
+                            4,
+                            16,
+                            esFutura ? 24 : 90,
+                          ),
+                          physics: const ClampingScrollPhysics(),
                           itemCount: _asistentesFiltrados.length,
                           itemBuilder: (context, index) {
                             final a = _asistentesFiltrados[index];
@@ -1302,6 +1510,7 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
                               estado: estado,
                               multa: multa,
                               esCerrada: esCerrada,
+                              esFutura: esFutura,
                               onMarcar: (nuevoEstado) =>
                                   _marcar(idAsistencia, nuevoEstado),
                             );
@@ -1311,7 +1520,8 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
           ),
         ],
       ),
-      floatingActionButton: !esCerrada
+      // Ocultar el botón "Finalizar" mientras la reunión sea futura (aún no llega el día)
+      floatingActionButton: (!esCerrada && !esFutura)
           ? FloatingActionButton.extended(
               backgroundColor: _kVerdeOscuro,
               foregroundColor: Colors.white,
@@ -1329,6 +1539,136 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
     );
   }
 
+  /// Banner informativo que se muestra cuando la reunión está programada para una
+  /// fecha u hora futura, indicando cuánto tiempo falta y que aún no se puede pasar lista.
+  Widget _buildBannerReunionFutura({
+    required String fecha,
+    required int totalConvocados,
+  }) {
+    final fechaFmt = _formatearFechaReunion(fecha);
+    final textoTiempo = _textoTiempoRestanteReunion(fecha);
+    final tituloEspera = _tituloEsperaReunion(fecha);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFEFF6FF),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: const Color(0xFFBFDBFE),
+                width: 1.2,
+              ),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFDBEAFE),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Icon(
+                    Icons.event_available_rounded,
+                    color: Color(0xFF1D4ED8),
+                    size: 22,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        tituloEspera,
+                        style: const TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF1E3A8A),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF2563EB),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              textoTiempo,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: const Color(0xFF93C5FD),
+                              ),
+                            ),
+                            child: Text(
+                              'Programada: $fechaFmt',
+                              style: const TextStyle(
+                                color: Color(0xFF1D4ED8),
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'No se puede marcar Presente, Falta ni Licencia todavía. El control de asistencia se habilitará automáticamente al llegar la fecha y hora programadas.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Color(0xFF334155),
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Conductores convocados ($totalConvocados)',
+            style: const TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: Color(0xFF64748B),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// Encabezado verde curvo idéntico a ConductoresScreen
   Widget _buildHeader({
     required BuildContext context,
@@ -1336,6 +1676,7 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
     required String fecha,
     required double multa,
     required bool esCerrada,
+    required bool esFutura,
   }) {
     final padding = MediaQuery.of(context).padding;
 
@@ -1384,7 +1725,7 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
-                          if (esCerrada)
+                          if (esCerrada || esFutura)
                             Container(
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 8, vertical: 2),
@@ -1393,9 +1734,9 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
                                 borderRadius: BorderRadius.circular(10),
                                 border: Border.all(color: Colors.white70),
                               ),
-                              child: const Text(
-                                'CERRADA',
-                                style: TextStyle(
+                              child: Text(
+                                esCerrada ? 'CERRADA' : 'PROGRAMADA',
+                                style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 10,
                                   fontWeight: FontWeight.w900,
@@ -1407,7 +1748,7 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'Fecha: $fecha • Multa: Bs. ${multa.toStringAsFixed(0)}',
+                        '${_formatearFechaReunion(fecha)} • Multa: Bs. ${multa.toStringAsFixed(0)}',
                         style: TextStyle(
                           color: Colors.white.withOpacity(0.85),
                           fontSize: 12,
@@ -1508,8 +1849,12 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 10),
-                _buildBotonAccionesRapidas(esCerrada),
+                // Ocultar el botón de acciones rápidas (Marcar todos Presentes/Faltas)
+                // mientras la reunión sea futura para evitar confusiones
+                if (!esFutura) ...[
+                  const SizedBox(width: 10),
+                  _buildBotonAccionesRapidas(esCerrada),
+                ],
               ],
             ),
           ],
@@ -1596,7 +1941,7 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
       height: 38,
       child: ListView(
         scrollDirection: Axis.horizontal,
-        physics: const BouncingScrollPhysics(),
+        physics: const ClampingScrollPhysics(),
         padding: const EdgeInsets.symmetric(horizontal: 16),
         children: [
           _buildChip('todos', 'Todos', total),
@@ -1712,6 +2057,8 @@ class ConductorAsistenciaCard extends StatelessWidget {
   final String estado;
   final double multa;
   final bool esCerrada;
+  // Indica si la reunión está programada para una fecha futura (solo lectura, sin P/F/L)
+  final bool esFutura;
   final ValueChanged<String> onMarcar;
 
   const ConductorAsistenciaCard({
@@ -1724,6 +2071,7 @@ class ConductorAsistenciaCard extends StatelessWidget {
     required this.estado,
     required this.multa,
     required this.esCerrada,
+    this.esFutura = false,
     required this.onMarcar,
   });
 
@@ -1731,20 +2079,26 @@ class ConductorAsistenciaCard extends StatelessWidget {
   Widget build(BuildContext context) {
     Color estadoColor;
     String estadoTexto;
-    switch (estado) {
-      case 'presente':
-        estadoColor = const Color(0xFF059669);
-        estadoTexto = 'Presente';
-        break;
-      case 'licencia':
-        estadoColor = const Color(0xFFD97706);
-        estadoTexto = 'Licencia / Permiso';
-        break;
-      case 'falta':
-      default:
-        estadoColor = const Color(0xFFDC2626);
-        estadoTexto = 'Falta';
-        break;
+    // Si la reunión es futura, no mostramos "Falta" ni la multa; mostramos "En espera"
+    if (esFutura) {
+      estadoColor = const Color(0xFF2563EB);
+      estadoTexto = 'Convocado • En espera';
+    } else {
+      switch (estado) {
+        case 'presente':
+          estadoColor = const Color(0xFF059669);
+          estadoTexto = 'Presente';
+          break;
+        case 'licencia':
+          estadoColor = const Color(0xFFD97706);
+          estadoTexto = 'Licencia / Permiso';
+          break;
+        case 'falta':
+        default:
+          estadoColor = const Color(0xFFDC2626);
+          estadoTexto = 'Falta';
+          break;
+      }
     }
 
     return Padding(
@@ -1862,7 +2216,8 @@ class ConductorAsistenciaCard extends StatelessWidget {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      if (estado == 'falta') ...[
+                      // Solo mostramos la etiqueta de multa cuando ya es el día de la reunión (no en futuras)
+                      if (!esFutura && estado == 'falta') ...[
                         const SizedBox(width: 6),
                         Container(
                           padding: const EdgeInsets.symmetric(
@@ -1892,8 +2247,39 @@ class ConductorAsistenciaCard extends StatelessWidget {
             ),
             const SizedBox(width: 8),
 
-            // 3. Marcación rápida táctil (P / F / L) o Badge si reunión cerrada
-            if (!esCerrada) ...[
+            // 3. Marcación rápida táctil (P / F / L), chip "EN ESPERA" si futura, o Badge si cerrada
+            if (esFutura) ...[
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEFF6FF),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: const Color(0xFF93C5FD),
+                  ),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.schedule_rounded,
+                      size: 13,
+                      color: Color(0xFF2563EB),
+                    ),
+                    SizedBox(width: 4),
+                    Text(
+                      'EN ESPERA',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 10.5,
+                        color: Color(0xFF1D4ED8),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ] else if (!esCerrada) ...[
               _buildBotonToggle(
                 valor: 'presente',
                 sigla: 'P',

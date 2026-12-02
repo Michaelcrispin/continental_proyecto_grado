@@ -24,7 +24,10 @@ class AppSnackBar {
     AppSnackBarTipo tipo = AppSnackBarTipo.exito,
     Duration duracion = const Duration(seconds: 4),
   }) {
-    final messenger = ScaffoldMessenger.of(context);
+    // Guardamos la referencia al ScaffoldMessenger antes de mostrar el SnackBar
+    // para evitar buscar el ancestro sobre un context ya cerrado (Navigator.pop).
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
     messenger.hideCurrentSnackBar();
 
     final config = _getConfig(tipo);
@@ -64,7 +67,10 @@ class AppSnackBar {
             GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: () {
-                ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                // Usa 'messenger' guardado previamente en lugar de ScaffoldMessenger.of(context),
+                // ya que si la pantalla anterior ya hizo Navigator.pop(), 'context' está desactivado
+                // y lanzaría: "Looking up a deactivated widget's ancestor is unsafe".
+                messenger.hideCurrentSnackBar();
               },
               child: const Padding(
                 padding: EdgeInsets.all(4),

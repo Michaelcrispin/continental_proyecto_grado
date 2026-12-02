@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../services/database_helper.dart';
 import '../services/sesion_service.dart';
+import '../widgets/recuperar_password_sheet.dart';
 import 'home_screen.dart';
 
 // Paleta extraída fielmente del diseño
@@ -79,44 +80,24 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  void _mostrarRecuperarPass() {
-    showDialog(
+  Future<void> _mostrarRecuperarPass() async {
+    final identificadorActualizado = await showModalBottomSheet<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Row(
-          children: [
-            Icon(Icons.lock_reset, color: _kVerdeOscuro),
-            SizedBox(width: 8),
-            Text(
-              '¿Olvidaste tu contraseña?',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: _kVerdeOscuro,
-              ),
-            ),
-          ],
-        ),
-        content: const Text(
-          'Para restablecer tu contraseña o verificar tu cuenta de conductor, '
-          'por favor comunícate con la administración del Sindicato Continental Trufi.',
-          style: TextStyle(color: Color(0xFF334155), fontSize: 13.5),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text(
-              'Entendido',
-              style: TextStyle(
-                color: _kVerdeOscuro,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-        ],
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => RecuperarPasswordSheet(
+        identificadorInicial: _identificadorController.text.trim(),
       ),
     );
+    if (!mounted) return;
+    if (identificadorActualizado != null &&
+        identificadorActualizado.isNotEmpty) {
+      setState(() {
+        _identificadorController.text = identificadorActualizado;
+        _passController.clear();
+        _errorMessage = null;
+      });
+    }
   }
 
   void _mostrarCrearCuenta() {
@@ -216,12 +197,17 @@ class _LoginScreenState extends State<LoginScreen> {
                             ),
                             const SizedBox(height: 2),
 
-                            // Corona Dorada
-                            CustomPaint(
-                              size: const Size(42, 30),
-                              painter: _CoronaPainter(),
+                            // Logo Oficial Grupo Continental
+                            Image.asset(
+                              'assets/images/logo.png',
+                              height: 62,
+                              fit: BoxFit.contain,
+                              errorBuilder: (_, _, _) => CustomPaint(
+                                size: const Size(42, 30),
+                                painter: _CoronaPainter(),
+                              ),
                             ),
-                            const SizedBox(height: 14),
+                            const SizedBox(height: 6),
 
                             // Título: "¡Bienvenido otra vez!"
                             FittedBox(

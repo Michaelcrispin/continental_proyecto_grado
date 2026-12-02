@@ -72,15 +72,15 @@ class FiltroConductoresBar extends StatelessWidget {
       height: 38,
       child: ListView(
         scrollDirection: Axis.horizontal,
-        physics: const BouncingScrollPhysics(),
+        physics: const ClampingScrollPhysics(),
         padding: const EdgeInsets.symmetric(horizontal: 20),
         children: [
-          _buildChip('todos', 'Todos', cantTotal),
           _buildChip('activos', 'Activos', cantActivos),
+          _buildChip('todos', 'Todos', cantTotal),
           _buildChip('alertas', 'Alertas', cantAlertas),
           if (cantInactivos > 0)
             _buildChip('inactivos', 'Inactivos', cantInactivos,
-                color: const Color(0xFFEF4444)),
+                color: const Color(0xFF64748B)),
         ],
       ),
     );

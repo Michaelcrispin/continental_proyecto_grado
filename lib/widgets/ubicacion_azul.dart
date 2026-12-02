@@ -4,15 +4,13 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-/// Punto azul de ubicación estilo Google Maps.
-///
-/// Dibuja:
-///  - un halo pulsante (opcional),
-///  - un cono translúcido que apunta hacia donde mira el usuario,
-///  - el punto azul con borde blanco y una flecha blanca en el rumbo actual.
-///
-/// [rumboGrados] es la dirección en grados respecto al norte (0 = norte,
-/// 90 = este). Si [rumboValido] es `false` solo se muestra el punto.
+/// Marcador de ubicación y navegación estilo Google Maps:
+/// - Halo pulsante suave de dos ondas concéntricas.
+/// - Cono luminoso direccional translúcido (`#4285F4`) que apunta hacia el rumbo real.
+/// - Modo reposo/caminata: punto azul Google (`#1A73E8`) con borde blanco grueso, sombra
+///   elevada y flecha de dirección (`Icons.navigation_rounded`) rotada con el rumbo.
+/// - Modo vehículo (`enMovimiento = true`): disco blanco elevado estilo navegación Google Maps
+///   con la flecha azul central rotando suavemente hacia la dirección de avance.
 class UbicacionAzul extends StatefulWidget {
   const UbicacionAzul({
     super.key,
@@ -23,13 +21,13 @@ class UbicacionAzul extends StatefulWidget {
     this.rumboValido = true,
     this.mostrarCono = true,
     this.conPulso = true,
+    this.enMovimiento = false,
     this.color = const Color(0xFF1A73E8),
   });
 
   final double rumboGrados;
 
-  /// Si se entrega, el widget escucha el rumbo sin reconstruir la pantalla
-  /// completa (útil dentro de un mapa con brújula a ~50 Hz).
+  /// Si se entrega, el widget escucha el rumbo sin reconstruir la pantalla completa.
   final ValueListenable<double>? rumboListenable;
 
   final double tamano;
@@ -37,6 +35,11 @@ class UbicacionAzul extends StatefulWidget {
   final bool rumboValido;
   final bool mostrarCono;
   final bool conPulso;
+
+  /// Cuando es verdadero (vehículo circulando), usa el disco blanco con flecha azul
+  /// estilo navegación activa de Google Maps.
+  final bool enMovimiento;
+
   final Color color;
 
   @override
@@ -52,7 +55,7 @@ class _UbicacionAzulState extends State<UbicacionAzul>
     super.initState();
     _pulso = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 2200),
+      duration: const Duration(milliseconds: 2000),
     );
     if (widget.conPulso) _pulso.repeat();
   }
@@ -84,11 +87,12 @@ class _UbicacionAzulState extends State<UbicacionAzul>
   }
 
   Widget _construir(double rumboGrados) {
-    // Normaliza a 0..360 para que el giro no acumule vueltas.
     final rumbo = ((rumboGrados % 360) + 360) % 360;
     final radianes = rumbo * math.pi / 180;
     final tamano = widget.tamano;
-    final diametro = math.max(widget.tamanoPunto, 32.0);
+    final diametro = widget.enMovimiento
+        ? math.max(widget.tamanoPunto + 10.0, 36.0)
+        : math.max(widget.tamanoPunto + 6.0, 28.0);
 
     return SizedBox(
       width: tamano,
@@ -96,55 +100,96 @@ class _UbicacionAzulState extends State<UbicacionAzul>
       child: AnimatedBuilder(
         animation: _pulso,
         builder: (context, _) {
-          final t = _pulso.value;
+          final t = Curves.easeOut.transform(_pulso.value);
+          final t2 = Curves.easeOut.transform((_pulso.value + 0.5) % 1.0);
           return Stack(
             alignment: Alignment.center,
             children: [
-              // Halo pulsante.
-              if (widget.conPulso)
+              // Doble halo pulsante suave estilo Google Maps
+              if (widget.conPulso) ...[
                 Container(
-                  width: diametro + (tamano * 0.34) * t,
-                  height: diametro + (tamano * 0.34) * t,
+                  width: diametro + (tamano * 0.42) * t,
+                  height: diametro + (tamano * 0.42) * t,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: widget.color.withValues(alpha: 0.18 * (1 - t)),
+                    color: widget.color.withValues(alpha: 0.20 * (1 - t)),
                   ),
                 ),
+                Container(
+                  width: diametro + (tamano * 0.42) * t2,
+                  height: diametro + (tamano * 0.42) * t2,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: widget.color.withValues(alpha: 0.14 * (1 - t2)),
+                  ),
+                ),
+              ],
 
-              // Cono de dirección.
+              // Cono de haz luminoso direccional
               if (widget.mostrarCono && widget.rumboValido)
                 Transform.rotate(
                   angle: radianes,
                   child: CustomPaint(
                     size: Size.square(tamano),
                     painter: _ConoDireccionPainter(
-                      color: widget.color,
-                      radioInterior: diametro / 2,
+                      color: const Color(0xFF4285F4),
+                      radioInterior: diametro * 0.42,
                     ),
                   ),
                 ),
 
-              // Marcador de auto (trufi) con borde blanco y sombra.
-              Container(
+              // Disco central estilo Google Maps (blanco en navegación / azul brillante en reposo)
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 260),
+                curve: Curves.easeOutCubic,
                 width: diametro,
                 height: diametro,
                 decoration: BoxDecoration(
-                  color: widget.color,
                   shape: BoxShape.circle,
-                  border: Border.all(color: Colors.white, width: 2.8),
+                  gradient: widget.enMovimiento
+                      ? const LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [Colors.white, Color(0xFFF1F5F9)],
+                        )
+                      : LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            const Color(0xFF4285F4),
+                            widget.color,
+                          ],
+                        ),
+                  border: Border.all(
+                    color: widget.enMovimiento
+                        ? const Color(0xFFDBEAFE)
+                        : Colors.white,
+                    width: widget.enMovimiento ? 2.4 : 3.2,
+                  ),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.32),
-                      blurRadius: 7,
+                      color: widget.color.withValues(alpha: 0.36),
+                      blurRadius: 10,
+                      spreadRadius: 1,
+                      offset: const Offset(0, 3),
+                    ),
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.22),
+                      blurRadius: 5,
                       offset: const Offset(0, 2),
                     ),
                   ],
                 ),
                 child: Center(
-                  child: Icon(
-                    Icons.directions_car_filled_rounded,
-                    color: Colors.white,
-                    size: diametro * 0.60,
+                  child: Transform.rotate(
+                    angle: widget.rumboValido ? radianes : 0.0,
+                    child: Icon(
+                      Icons.navigation_rounded,
+                      color: widget.enMovimiento ? widget.color : Colors.white,
+                      size: widget.enMovimiento
+                          ? diametro * 0.62
+                          : diametro * 0.56,
+                    ),
                   ),
                 ),
               ),
@@ -156,7 +201,7 @@ class _UbicacionAzulState extends State<UbicacionAzul>
   }
 }
 
-/// Cono translúcido que sale desde el punto azul hacia el rumbo actual.
+/// Cono luminoso translúcido que sale desde el punto azul hacia el rumbo actual.
 class _ConoDireccionPainter extends CustomPainter {
   const _ConoDireccionPainter({
     required this.color,
@@ -170,7 +215,7 @@ class _ConoDireccionPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final centro = Offset(size.width / 2, size.height / 2);
     final radioExterior = math.min(size.width, size.height) / 2 - 2;
-    const apertura = 26 * math.pi / 180; // medio ángulo del cono
+    const apertura = 30 * math.pi / 180;
 
     final inicioArco = -math.pi / 2 - apertura;
     final finArco = -math.pi / 2 + apertura;
@@ -207,11 +252,11 @@ class _ConoDireccionPainter extends CustomPainter {
         centro,
         radioExterior,
         [
-          color.withValues(alpha: 0.45),
-          color.withValues(alpha: 0.18),
+          color.withValues(alpha: 0.50),
+          color.withValues(alpha: 0.22),
           color.withValues(alpha: 0.0),
         ],
-        const [0.32, 0.72, 1.0],
+        const [0.28, 0.68, 1.0],
       );
 
     canvas.drawPath(path, paint);

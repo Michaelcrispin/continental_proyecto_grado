@@ -2,6 +2,13 @@ import 'package:flutter/material.dart';
 import '../../../core/documentos_alerta.dart';
 import '../../../widgets/avatar_conductor.dart';
 
+const ColorFilter _kFiltroGris = ColorFilter.matrix(<double>[
+  0.2126, 0.7152, 0.0722, 0, 0,
+  0.2126, 0.7152, 0.0722, 0, 0,
+  0.2126, 0.7152, 0.0722, 0, 0,
+  0,      0,      0,      1, 0,
+]);
+
 class ConductorCard extends StatelessWidget {
   final Map<String, dynamic> conductor;
   final int numeroLista;
@@ -22,6 +29,25 @@ class ConductorCard extends StatelessWidget {
     this.modoLista = false,
   });
 
+  Widget _buildAvatar({
+    required String nombre,
+    required bool esActivo,
+    required double radio,
+    required double fontSize,
+  }) {
+    final avatar = AvatarConductor(
+      foto: conductor['foto']?.toString(),
+      nombre: nombre,
+      radio: radio,
+      fontSize: fontSize,
+    );
+    if (esActivo) return avatar;
+    return ColorFiltered(
+      colorFilter: _kFiltroGris,
+      child: Opacity(opacity: 0.68, child: avatar),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final nombre = conductor['nombre'] ?? 'Sin nombre';
@@ -38,10 +64,10 @@ class ConductorCard extends StatelessWidget {
     final estadoSoat = DocumentosAlerta.estado(
       conductor['fecha_vencimiento_soat']?.toString(),
     );
-    final tieneAlerta =
-        estadoLic == 'Vencida' ||
-        estadoLic == 'Por vencer' ||
-        estadoSoat == 'Vencida';
+    final tieneAlerta = esActivo &&
+        (estadoLic == 'Vencida' ||
+            estadoLic == 'Por vencer' ||
+            estadoSoat == 'Vencida');
 
     if (modoLista) {
       return _buildModoLista(
@@ -62,12 +88,12 @@ class ConductorCard extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: esActivo ? Colors.white : const Color(0xFFF1F5F9),
           borderRadius: BorderRadius.circular(22),
           border: !esActivo
               ? Border.all(
-                  color: const Color(0xFFEF4444).withValues(alpha: 0.5),
-                  width: 1.3,
+                  color: const Color(0xFFCBD5E1),
+                  width: 1.2,
                 )
               : tieneAlerta
               ? Border.all(
@@ -79,7 +105,7 @@ class ConductorCard extends StatelessWidget {
               : null,
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: 0.04),
+              color: Colors.black.withValues(alpha: esActivo ? 0.04 : 0.015),
               blurRadius: 10,
               offset: const Offset(0, 4),
             ),
@@ -88,15 +114,14 @@ class ConductorCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Fila superior: Avatar del conductor restaurado + Número arribita
+            // Fila superior: Avatar del conductor + Número arribita
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Avatar del conductor restaurado
-                AvatarConductor(
-                  foto: conductor['foto']?.toString(),
+                _buildAvatar(
                   nombre: nombre,
+                  esActivo: esActivo,
                   radio: 21,
                   fontSize: 11,
                 ),
@@ -104,17 +129,23 @@ class ConductorCard extends StatelessWidget {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFE8F5EF),
+                    color: esActivo
+                        ? const Color(0xFFE8F5EF)
+                        : const Color(0xFFE2E8F0),
                     borderRadius: BorderRadius.circular(6),
                     border: Border.all(
-                      color: const Color(0xFF02634C).withOpacity(0.2),
+                      color: esActivo
+                          ? const Color(0xFF02634C).withValues(alpha: 0.2)
+                          : const Color(0xFFCBD5E1),
                       width: 0.8,
                     ),
                   ),
                   child: Text(
                     '$numeroLista',
-                    style: const TextStyle(
-                      color: Color(0xFF02634C),
+                    style: TextStyle(
+                      color: esActivo
+                          ? const Color(0xFF02634C)
+                          : const Color(0xFF64748B),
                       fontWeight: FontWeight.w800,
                       fontSize: 11.5,
                     ),
@@ -130,7 +161,9 @@ class ConductorCard extends StatelessWidget {
                           vertical: 3,
                         ),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFF1F5F9),
+                          color: esActivo
+                              ? const Color(0xFFF1F5F9)
+                              : const Color(0xFFE2E8F0),
                           borderRadius: BorderRadius.circular(8),
                           border: Border.all(
                             color: const Color(0xFFCBD5E1),
@@ -139,8 +172,10 @@ class ConductorCard extends StatelessWidget {
                         ),
                         child: Text(
                           '#$numInterno',
-                          style: const TextStyle(
-                            color: Color(0xFF0F2B5B),
+                          style: TextStyle(
+                            color: esActivo
+                                ? const Color(0xFF0F2B5B)
+                                : const Color(0xFF64748B),
                             fontWeight: FontWeight.w800,
                             fontSize: 12,
                           ),
@@ -192,8 +227,10 @@ class ConductorCard extends StatelessWidget {
             // Nombre del Conductor
             Text(
               nombre,
-              style: const TextStyle(
-                color: Color(0xFF1E3A8A),
+              style: TextStyle(
+                color: esActivo
+                    ? const Color(0xFF1E3A8A)
+                    : const Color(0xFF64748B),
                 fontWeight: FontWeight.bold,
                 fontSize: 13.5,
               ),
@@ -205,17 +242,21 @@ class ConductorCard extends StatelessWidget {
             // CI con extensión
             Row(
               children: [
-                const Icon(
+                Icon(
                   Icons.badge_outlined,
                   size: 13,
-                  color: Color(0xFF64748B),
+                  color: esActivo
+                      ? const Color(0xFF64748B)
+                      : const Color(0xFF94A3B8),
                 ),
                 const SizedBox(width: 4),
                 Expanded(
                   child: Text(
                     'CI: $ciDisplay',
-                    style: const TextStyle(
-                      color: Color(0xFF64748B),
+                    style: TextStyle(
+                      color: esActivo
+                          ? const Color(0xFF64748B)
+                          : const Color(0xFF94A3B8),
                       fontSize: 10.5,
                       fontWeight: FontWeight.w600,
                     ),
@@ -230,17 +271,21 @@ class ConductorCard extends StatelessWidget {
             // Placa / Auto
             Row(
               children: [
-                const Icon(
+                Icon(
                   Icons.directions_car_outlined,
                   size: 13,
-                  color: Color(0xFF2563EB),
+                  color: esActivo
+                      ? const Color(0xFF2563EB)
+                      : const Color(0xFF94A3B8),
                 ),
                 const SizedBox(width: 4),
                 Expanded(
                   child: Text(
                     (placa != null && placa.isNotEmpty) ? placa : 'Sin unidad',
-                    style: const TextStyle(
-                      color: Color(0xFF2563EB),
+                    style: TextStyle(
+                      color: esActivo
+                          ? const Color(0xFF2563EB)
+                          : const Color(0xFF94A3B8),
                       fontSize: 10.5,
                       fontWeight: FontWeight.bold,
                     ),
@@ -261,7 +306,7 @@ class ConductorCard extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: esActivo
                         ? const Color(0xFF10B981)
-                        : const Color(0xFFEF4444),
+                        : const Color(0xFF94A3B8),
                     shape: BoxShape.circle,
                   ),
                 ),
@@ -271,7 +316,7 @@ class ConductorCard extends StatelessWidget {
                   style: TextStyle(
                     color: esActivo
                         ? const Color(0xFF10B981)
-                        : const Color(0xFFEF4444),
+                        : const Color(0xFF64748B),
                     fontSize: 10.5,
                     fontWeight: FontWeight.w600,
                   ),
@@ -281,7 +326,7 @@ class ConductorCard extends StatelessWidget {
 
             const Spacer(),
 
-            // Botones de acción: Ver información, Editar y Dar de baja / Reactivar
+            // Botones de acción: Ver información, Editar y Eliminar / Reactivar
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
@@ -289,7 +334,9 @@ class ConductorCard extends StatelessWidget {
                   width: 32,
                   height: 32,
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF1F5F9),
+                    color: esActivo
+                        ? const Color(0xFFF1F5F9)
+                        : const Color(0xFFE2E8F0),
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: IconButton(
@@ -308,15 +355,19 @@ class ConductorCard extends StatelessWidget {
                   width: 32,
                   height: 32,
                   decoration: BoxDecoration(
-                    color: const Color(0xFFEFF6FF),
+                    color: esActivo
+                        ? const Color(0xFFEFF6FF)
+                        : const Color(0xFFE2E8F0),
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: IconButton(
                     padding: EdgeInsets.zero,
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.edit,
                       size: 15,
-                      color: Color(0xFF3B82F6),
+                      color: esActivo
+                          ? const Color(0xFF3B82F6)
+                          : const Color(0xFF64748B),
                     ),
                     tooltip: 'Editar',
                     onPressed: onTapEditar,
@@ -336,7 +387,7 @@ class ConductorCard extends StatelessWidget {
                     padding: EdgeInsets.zero,
                     icon: Icon(
                       esActivo
-                          ? Icons.person_off_outlined
+                          ? Icons.delete_outline_rounded
                           : Icons.check_circle_outline,
                       size: 15,
                       color: esActivo
@@ -344,7 +395,7 @@ class ConductorCard extends StatelessWidget {
                           : const Color(0xFF10B981),
                     ),
                     tooltip: esActivo
-                        ? 'Dar de baja (Inactivar)'
+                        ? 'Eliminar conductor'
                         : 'Reactivar conductor',
                     onPressed: onTapCambiarEstado,
                   ),
@@ -370,15 +421,15 @@ class ConductorCard extends StatelessWidget {
   }) {
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: esActivo ? Colors.white : const Color(0xFFF1F5F9),
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: const Color(0xFFE2E8F0),
+          color: esActivo ? const Color(0xFFE2E8F0) : const Color(0xFFCBD5E1),
           width: 1.1,
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.03),
+            color: Colors.black.withValues(alpha: esActivo ? 0.03 : 0.01),
             blurRadius: 8,
             offset: const Offset(0, 2),
           ),
@@ -390,16 +441,22 @@ class ConductorCard extends StatelessWidget {
         child: InkWell(
           borderRadius: BorderRadius.circular(20),
           onTap: onTap,
-          splashColor: const Color(0xFF02634C).withOpacity(0.08),
-          highlightColor: const Color(0xFF02634C).withOpacity(0.04),
+          splashColor: (esActivo
+                  ? const Color(0xFF02634C)
+                  : const Color(0xFF64748B))
+              .withValues(alpha: 0.08),
+          highlightColor: (esActivo
+                  ? const Color(0xFF02634C)
+                  : const Color(0xFF64748B))
+              .withValues(alpha: 0.04),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
             child: Row(
               children: [
-                // 1. Avatar del conductor (Restaurado)
-                AvatarConductor(
-                  foto: conductor['foto']?.toString(),
+                // 1. Avatar del conductor (en gris si está inactivo)
+                _buildAvatar(
                   nombre: nombre,
+                  esActivo: esActivo,
                   radio: 22,
                   fontSize: 12,
                 ),
@@ -412,20 +469,29 @@ class ConductorCard extends StatelessWidget {
                     children: [
                       // Arribita de la columna: solo el número de lista
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1.5,
+                        ),
                         margin: const EdgeInsets.only(bottom: 2),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFE8F5EF),
+                          color: esActivo
+                              ? const Color(0xFFE8F5EF)
+                              : const Color(0xFFE2E8F0),
                           borderRadius: BorderRadius.circular(6),
                           border: Border.all(
-                            color: const Color(0xFF02634C).withOpacity(0.2),
+                            color: esActivo
+                                ? const Color(0xFF02634C).withValues(alpha: 0.2)
+                                : const Color(0xFFCBD5E1),
                             width: 0.8,
                           ),
                         ),
                         child: Text(
                           '$numeroLista',
-                          style: const TextStyle(
-                            color: Color(0xFF02634C),
+                          style: TextStyle(
+                            color: esActivo
+                                ? const Color(0xFF02634C)
+                                : const Color(0xFF64748B),
                             fontWeight: FontWeight.w800,
                             fontSize: 11,
                           ),
@@ -433,8 +499,10 @@ class ConductorCard extends StatelessWidget {
                       ),
                       Text(
                         nombre,
-                        style: const TextStyle(
-                          color: Color(0xFF1E293B),
+                        style: TextStyle(
+                          color: esActivo
+                              ? const Color(0xFF1E293B)
+                              : const Color(0xFF64748B),
                           fontWeight: FontWeight.bold,
                           fontSize: 15.5,
                           letterSpacing: -0.2,
@@ -445,10 +513,12 @@ class ConductorCard extends StatelessWidget {
                       const SizedBox(height: 3),
                       Row(
                         children: [
-                          const Icon(
+                          Icon(
                             Icons.directions_car_rounded,
                             size: 14,
-                            color: Color(0xFF64748B),
+                            color: esActivo
+                                ? const Color(0xFF64748B)
+                                : const Color(0xFF94A3B8),
                           ),
                           const SizedBox(width: 5),
                           Flexible(
@@ -456,8 +526,10 @@ class ConductorCard extends StatelessWidget {
                               (placa != null && placa.isNotEmpty)
                                   ? placa
                                   : 'Sin unidad asignada',
-                              style: const TextStyle(
-                                color: Color(0xFF64748B),
+                              style: TextStyle(
+                                color: esActivo
+                                    ? const Color(0xFF64748B)
+                                    : const Color(0xFF94A3B8),
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -476,7 +548,7 @@ class ConductorCard extends StatelessWidget {
                             decoration: BoxDecoration(
                               color: esActivo
                                   ? const Color(0xFF10B981)
-                                  : const Color(0xFFEF4444),
+                                  : const Color(0xFF94A3B8),
                               shape: BoxShape.circle,
                             ),
                           ),
@@ -486,12 +558,11 @@ class ConductorCard extends StatelessWidget {
                             style: TextStyle(
                               color: esActivo
                                   ? const Color(0xFF059669)
-                                  : const Color(0xFFEF4444),
+                                  : const Color(0xFF64748B),
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,
                             ),
                           ),
-
                         ],
                       ),
                     ],
@@ -499,9 +570,11 @@ class ConductorCard extends StatelessWidget {
                 ),
 
                 // 3. Ícono Chevron para navegar al detalle
-                const Icon(
+                Icon(
                   Icons.chevron_right_rounded,
-                  color: Color(0xFF02634C),
+                  color: esActivo
+                      ? const Color(0xFF02634C)
+                      : const Color(0xFF94A3B8),
                   size: 26,
                 ),
               ],

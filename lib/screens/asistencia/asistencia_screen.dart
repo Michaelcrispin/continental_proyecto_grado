@@ -10,15 +10,15 @@ import '../../services/sesion_service.dart';
 import '../../services/asistencia_repo.dart';
 import '../../services/database_helper.dart';
 import '../../services/gps_service.dart';
+import '../../services/supabase_sync_service.dart';
 import '../gps/gps_en_vivo_screen.dart';
+import '../gps/ruta_oficial_screen.dart';
 import '../informes_screen.dart';
 import '../sanciones_screen.dart';
-import 'puntos_control_screen.dart';
 import '../../widgets/avatar_conductor.dart';
 import '../../widgets/app_bottom_bar.dart';
 import '../cuotas/cuotas_screen.dart';
 import '../home_screen.dart';
-import '../vueltas_screen.dart';
 
 
 /// Pantalla Principal del Módulo de Asistencia GPS.
@@ -38,19 +38,21 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
   String _filtroEstado = 'todos'; // 'todos' | 'tiempo' | 'tardanza' | 'falta'
   StreamSubscription<Position>? _subGps;
 
-  // Parada A: Cruce Villadela
-  double _latA = -16.57568833;
-  double _lonA = -68.237645;
+  // Parada A (coordenadas oficiales ruta larga: Cruce Villadela)
+  double _latA = -16.53454833;
+  double _lonA = -68.19160500;
   double? _distanciaA;
   bool _dentroA = false;
 
-  // Parada B: Teleférico Amarillo
-  double _latB = -16.576175;
-  double _lonB = -68.23820333;
+  // Parada B (coordenadas oficiales ruta larga: Teleférico Amarillo - Mirador)
+  double _latB = -16.51834167;
+  double _lonB = -68.15143667;
   double? _distanciaB;
   bool _dentroB = false;
 
   double? _precisionVivoM;
+  // Contador de confirmación anti-rebote bajo techo: exige 2 lecturas seguidas con precisión <= 14 m
+  int _lecturasConsecutivasEnA = 0;
   bool _cargandoDatos = true;
   List<Map<String, dynamic>> _todasMarcaciones = [];
 
@@ -84,23 +86,34 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
   @override
   void initState() {
     super.initState();
+    SupabaseSyncService.instance.cambiosRemotosNotifier.addListener(
+      _onCambiosRemotos,
+    );
     _inicializarMonitoreoGps();
   }
 
   @override
   void dispose() {
+    SupabaseSyncService.instance.cambiosRemotosNotifier.removeListener(
+      _onCambiosRemotos,
+    );
     _subGps?.cancel();
     super.dispose();
+  }
+
+  void _onCambiosRemotos() {
+    if (mounted) _cargarMarcaciones(silencioso: true);
   }
 
   Future<void> _inicializarMonitoreoGps() async {
     try {
       final db = await DatabaseHelper.instance.database;
+      // Aplicar coordenadas oficiales de la ruta larga para Parada A y Parada B
       await db.execute(
-        "UPDATE punto_de_control SET latitud = -16.57568833, longitud = -68.23764500, radio_m = 20 WHERE nombre LIKE '%Villadela%' OR es_punto_asistencia = 1 OR orden = 1",
+        "UPDATE punto_de_control SET latitud = -16.53454833, longitud = -68.19160500, radio_m = 20 WHERE nombre LIKE '%Villadela%' OR es_punto_asistencia = 1 OR orden = 1",
       );
       await db.execute(
-        "UPDATE punto_de_control SET latitud = -16.57617500, longitud = -68.23820333, radio_m = 20 WHERE (nombre LIKE '%Telef%' OR orden = 2) AND es_punto_asistencia = 0",
+        "UPDATE punto_de_control SET latitud = -16.51834167, longitud = -68.15143667, radio_m = 20 WHERE (nombre LIKE '%Telef%' OR orden = 2) AND es_punto_asistencia = 0",
       );
       final puntos = await DatabaseHelper.instance.obtenerPuntosControl(soloActivos: false);
       if (puntos.isNotEmpty && mounted) {
@@ -109,11 +122,11 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
           final nombre = p['nombre']?.toString() ?? '';
           final esA = nombre.contains('Villadela') || i == 0;
           if (esA) {
-            _latA = (p['latitud'] as num?)?.toDouble() ?? -16.57568833;
-            _lonA = (p['longitud'] as num?)?.toDouble() ?? -68.237645;
+            _latA = (p['latitud'] as num?)?.toDouble() ?? -16.53454833;
+            _lonA = (p['longitud'] as num?)?.toDouble() ?? -68.19160500;
           } else {
-            _latB = (p['latitud'] as num?)?.toDouble() ?? -16.576175;
-            _lonB = (p['longitud'] as num?)?.toDouble() ?? -68.23820333;
+            _latB = (p['latitud'] as num?)?.toDouble() ?? -16.51834167;
+            _lonB = (p['longitud'] as num?)?.toDouble() ?? -68.15143667;
           }
         }
       }
@@ -151,13 +164,20 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
           _dentroB = inB;
         });
 
-        // Solo marca asistencia cuando pisa estrictamente el rectángulo del Punto A en vivo
-        if (inA && permitirMarcarAsistencia) {
-          _registrarAsistenciaAlPisarRectangulo(
-            esParadaA: true,
-            punto: pt,
-            precisionM: pos.accuracy,
-          );
+        // Regla anti-rebote bajo techo: exige señal GPS limpia (<= 14 m) y 2 lecturas consecutivas
+        // dentro del rectángulo de Parada A para evitar falsas asistencias dentro de la casa (±17-25 m).
+        final senalLimpia = pos.accuracy > 0 && pos.accuracy <= 14.0;
+        if (inA && senalLimpia && permitirMarcarAsistencia) {
+          _lecturasConsecutivasEnA++;
+          if (_lecturasConsecutivasEnA >= 2) {
+            _registrarAsistenciaAlPisarRectangulo(
+              esParadaA: true,
+              punto: pt,
+              precisionM: pos.accuracy,
+            );
+          }
+        } else if (!inA || !senalLimpia) {
+          _lecturasConsecutivasEnA = 0;
         }
       }
 
@@ -186,6 +206,8 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
     required LatLng punto,
     required double precisionM,
   }) async {
+    // Solo auto-marcar por GPS cuando la sesión activa sea del rol conductor
+    if (!SesionService.instance.esConductor) return;
     final idCond = SesionService.instance.idConductor;
     if (idCond == null || idCond.isEmpty) return;
     try {
@@ -241,10 +263,14 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
 
   /// Carga desde SQLite los conductores reales y sus asistencias para la fecha seleccionada.
   /// Si el usuario tiene rol `conductor`, muestra únicamente su propio registro y su lista de asistencias.
-  Future<void> _cargarMarcaciones() async {
-    setState(() => _cargandoDatos = true);
+  Future<void> _cargarMarcaciones({bool silencioso = false}) async {
+    if (!silencioso) {
+      setState(() => _cargandoDatos = true);
+    }
     final fechaConsulta = _fechaIsoSeleccionada;
-    final esConductor = SesionService.instance.esConductor;
+    // Conductor y Secretario de Hacienda (tesorero) usan la vista restringida de conductor
+    // en Asistencia (el Secretario de Hacienda solo modifica el módulo de Cuotas).
+    final esConductor = SesionService.instance.usaVistaConductorOperativa;
     final idPropio = SesionService.instance.idConductor;
     final nombreSesion = SesionService.instance.nombre?.trim().toLowerCase();
 
@@ -261,8 +287,10 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
         : todosConductores;
 
     final asistenciasBd = await DatabaseHelper.instance.asistenciasDetalle(
-      idConductor: (esConductor && idPropio != null && idPropio.isNotEmpty)
-          ? idPropio
+      idConductor: esConductor
+          ? ((idPropio != null && idPropio.isNotEmpty)
+                ? idPropio
+                : '__sin_conductor__')
           : null,
       fecha: esConductor ? null : fechaConsulta,
     );
@@ -281,6 +309,8 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
       final c = conductores[i];
       final idCond = c['id_conductor']?.toString() ?? '';
       final nombreCond = c['nombre']?.toString() ?? 'Conductor';
+      final ciCond = c['ci']?.toString() ?? '';
+      final telCond = c['telefono']?.toString() ?? '';
       final nroInterno = c['numero_interno']?.toString() ?? '${i + 1}';
       final placaCond = c['placa']?.toString() ?? '';
       final fotoCond = c['foto']?.toString();
@@ -302,6 +332,8 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
           'unidad': nroInterno,
           'movil': '#$nroInterno',
           'conductor': nombreCond,
+          'ci': ciCond,
+          'telefono': telCond,
           'placa': placaCond,
           'foto': fotoCond,
           'estado_conductor': estadoCond,
@@ -310,6 +342,7 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
           'punto': puntoNombre,
           'fecha': asist['fecha']?.toString() ?? fechaConsulta,
           'hora': hora,
+          'minutos_retraso': minRetraso,
           'estado': esTardanza ? 'tardanza' : (esFalta ? 'falta' : 'tiempo'),
           'etiqueta': esTardanza ? 'Tardanza (+2 v.)' : (esFalta ? 'Falta' : 'A tiempo'),
           'detalle_sancion': esTardanza
@@ -323,6 +356,8 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
           'unidad': nroInterno,
           'movil': '#$nroInterno',
           'conductor': nombreCond,
+          'ci': ciCond,
+          'telefono': telCond,
           'placa': placaCond,
           'foto': fotoCond,
           'estado_conductor': estadoCond,
@@ -331,6 +366,7 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
           'punto': 'Sin registrar',
           'fecha': fechaConsulta,
           'hora': '--:--',
+          'minutos_retraso': 0,
           'estado': 'falta',
           'etiqueta': 'Sin marcar',
           'detalle_sancion': null,
@@ -355,14 +391,17 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
             'unidad': nroInterno,
             'movil': '#$nroInterno',
             'conductor': nombreCond,
+            'ci': ciCond,
+            'telefono': telCond,
             'placa': placaCond,
             'foto': fotoCond,
             'estado_conductor': estadoCond,
             'licencia_vencimiento': licVence,
             'fecha_vencimiento_soat': soatVence,
-            'punto': '$puntoH ($fHist)',
+            'punto': puntoH,
             'fecha': fHist,
             'hora': horaH,
+            'minutos_retraso': minRetH,
             'estado': esTardH ? 'tardanza' : (esFaltaH ? 'falta' : 'tiempo'),
             'etiqueta': esTardH ? 'Tardanza (+2 v.)' : (esFaltaH ? 'Falta' : 'A tiempo'),
             'detalle_sancion': esTardH
@@ -651,29 +690,15 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
     );
   }
 
+  /// Construye el texto del reporte de WhatsApp mencionando únicamente a los
+  /// conductores que llegaron tarde (sin listar a los que llegaron a tiempo).
   String _construirTextoReporteWhatsappAsistencia() {
-    final aTiempo =
-        _todasMarcaciones.where((m) => m['estado'] == 'tiempo').toList();
     final atrasados =
         _todasMarcaciones.where((m) => m['estado'] == 'tardanza').toList();
-    final faltaron =
-        _todasMarcaciones.where((m) => m['estado'] == 'falta').toList();
 
     final sb = StringBuffer();
     sb.writeln('📋 *REPORTE DE ASISTENCIA - CONTINENTAL*');
     sb.writeln('📅 *Fecha:* $_fechaCortaSeleccionada');
-    sb.writeln();
-
-    sb.writeln('✅ *LLEGARON A TIEMPO (${aTiempo.length}):*');
-    if (aTiempo.isEmpty) {
-      sb.writeln('• Ninguno');
-    } else {
-      for (int i = 0; i < aTiempo.length; i++) {
-        final nombre = aTiempo[i]['conductor']?.toString() ?? 'Conductor';
-        final hora = aTiempo[i]['hora']?.toString() ?? '--:--';
-        sb.writeln('${i + 1}. $nombre — $hora');
-      }
-    }
     sb.writeln();
 
     sb.writeln('⏰ *ATRASADOS (${atrasados.length}):*');
@@ -686,29 +711,14 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
         sb.writeln('${i + 1}. $nombre — $hora');
       }
     }
-    sb.writeln();
-
-    sb.writeln('❌ *FALTARON (${faltaron.length}):*');
-    if (faltaron.isEmpty) {
-      sb.writeln('• Ninguno');
-    } else {
-      for (int i = 0; i < faltaron.length; i++) {
-        final nombre = faltaron[i]['conductor']?.toString() ?? 'Conductor';
-        sb.writeln('${i + 1}. $nombre');
-      }
-    }
 
     return sb.toString().trim();
   }
 
   void _mostrarModalReporteWhatsappAsistencia() {
     final textoReporte = _construirTextoReporteWhatsappAsistencia();
-    final aTiempoCount =
-        _todasMarcaciones.where((m) => m['estado'] == 'tiempo').length;
     final atrasadosCount =
         _todasMarcaciones.where((m) => m['estado'] == 'tardanza').length;
-    final faltaronCount =
-        _todasMarcaciones.where((m) => m['estado'] == 'falta').length;
 
     showModalBottomSheet(
       context: context,
@@ -766,7 +776,7 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                         ),
                       ),
                       Text(
-                        'Fecha: $_fechaCortaSeleccionada • $aTiempoCount a tiempo • $atrasadosCount atrasados • $faltaronCount faltaron',
+                        'Fecha: $_fechaCortaSeleccionada • $atrasadosCount atrasado(s)',
                         style: const TextStyle(
                           color: Color(0xFF64748B),
                           fontSize: 11.5,
@@ -918,17 +928,104 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
     }
   }
 
+  /// Formatea una fecha ISO (`YYYY-MM-DD`) con el nombre completo del día y mes
+  /// (ej. "Martes, 24 de Noviembre de 2026") para mostrar toda la información clara al usuario.
+  String _formatearFechaConDiaLargo(String? iso) {
+    if (iso == null || iso.trim().length < 10) return 'Fecha no registrada';
+    final partes = iso.trim().substring(0, 10).split('-');
+    if (partes.length != 3) return iso;
+    final y = int.tryParse(partes[0]);
+    final m = int.tryParse(partes[1]);
+    final d = int.tryParse(partes[2]);
+    if (y == null || m == null || d == null) return iso;
+    final dt = DateTime(y, m, d);
+    const dias = [
+      'Lunes',
+      'Martes',
+      'Miércoles',
+      'Jueves',
+      'Viernes',
+      'Sábado',
+      'Domingo',
+    ];
+    const meses = [
+      'Enero',
+      'Febrero',
+      'Marzo',
+      'Abril',
+      'Mayo',
+      'Junio',
+      'Julio',
+      'Agosto',
+      'Septiembre',
+      'Octubre',
+      'Noviembre',
+      'Diciembre',
+    ];
+    final diaSem = dias[dt.weekday - 1];
+    final mesNom = meses[dt.month - 1];
+    final ahora = DateTime.now();
+    final esHoyItem =
+        dt.year == ahora.year && dt.month == ahora.month && dt.day == ahora.day;
+    return '$diaSem, ${dt.day} de $mesNom de ${dt.year}${esHoyItem ? ' (Hoy)' : ''}';
+  }
+
+  /// Fila reutilizable de etiqueta + valor dentro de la tarjeta de detalle de asistencia.
+  Widget _filaDetalleAsistencia(
+    String etiqueta,
+    String valor, {
+    Color? colorValor,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(
+            etiqueta,
+            style: const TextStyle(color: Color(0xFF64748B), fontSize: 12.5),
+          ),
+          const SizedBox(width: 12),
+          Flexible(
+            child: Text(
+              valor,
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                color: colorValor ?? const Color(0xFF0F172A),
+                fontWeight: FontWeight.bold,
+                fontSize: 12.5,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _mostrarDialogoDetalleConductor(Map<String, dynamic> item) {
     final nombre = item['conductor']?.toString() ?? 'Conductor';
     final estado = item['estado']?.toString() ?? 'falta';
     final hora = item['hora']?.toString() ?? '--:--';
-    final punto = item['punto']?.toString() ?? 'Sin registrar';
+    final fechaRaw = item['fecha']?.toString() ?? _fechaIsoSeleccionada;
+    final fechaLarga = _formatearFechaConDiaLargo(fechaRaw);
     final unidad = item['unidad']?.toString() ?? '1';
+    final placa = item['placa']?.toString() ?? '';
+    final minRetraso = (item['minutos_retraso'] as num?)?.toInt() ?? 0;
+    final detalleSancion = item['detalle_sancion']?.toString();
     final unidadNum = int.tryParse(unidad) ?? 1;
 
     final bool enTiempo = estado == 'tiempo';
     final bool esTardanza = estado == 'tardanza';
     final bool activoEnRuta = enTiempo || esTardanza;
+    // Detectamos si el usuario está viendo su propio registro (Conductor, Hacienda o su propia ficha)
+    // para mostrar textos en primera persona ("Ver mi ubicación", "Mi ubicación") en vez de tercera persona.
+    final bool esPropio =
+        SesionService.instance.usaVistaConductorOperativa ||
+        (SesionService.instance.idConductor != null &&
+            SesionService.instance.idConductor!.isNotEmpty &&
+            item['id_conductor']?.toString() ==
+                SesionService.instance.idConductor);
 
     final String dondeEsta = enTiempo
         ? 'Ruta Oficial: Cruce Villadela → Teleférico'
@@ -957,272 +1054,316 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (ctx) => Container(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(ctx).size.height * 0.88,
+        ),
         padding: const EdgeInsets.fromLTRB(20, 14, 20, 26),
         decoration: const BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Container(
-                width: 44,
-                height: 5,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFCBD5E1),
-                  borderRadius: BorderRadius.circular(10),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 44,
+                  height: 5,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFCBD5E1),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 18),
-            Row(
-              children: [
-                CircleAvatar(
-                  radius: 22,
-                  backgroundColor: _avatarColorPara(nombre),
-                  child: Text(
-                    _inicialesDe(nombre),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 14,
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 22,
+                    backgroundColor: _avatarColorPara(nombre),
+                    child: Text(
+                      _inicialesDe(nombre),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        nombre,
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: Color(0xFF0F172A),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          nombre,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF0F172A),
+                          ),
                         ),
-                      ),
-                      Text(
-                        'Móvil #$unidad • Parada A / B',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Color(0xFF64748B),
+                        Text(
+                          placa.isNotEmpty
+                              ? 'Móvil #$unidad • Placa $placa'
+                              : 'Móvil #$unidad • Parada A / B',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFF64748B),
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: badgeBg,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 7,
-                        height: 7,
-                        decoration: BoxDecoration(
-                          color: badgeColor,
-                          shape: BoxShape.circle,
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: badgeBg,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: badgeColor,
+                            shape: BoxShape.circle,
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        badgeTexto,
-                        style: TextStyle(
-                          color: badgeColor,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 11.5,
+                        const SizedBox(width: 5),
+                        Text(
+                          badgeTexto,
+                          style: TextStyle(
+                            color: badgeColor,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 11.5,
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 18),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: const Color(0xFFF8FAFC),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: const Color(0xFFE2E8F0)),
-              ),
-              child: Column(
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('Estado de hoy:', style: TextStyle(color: Color(0xFF64748B), fontSize: 13)),
-                      Text(
-                        enTiempo
-                            ? 'A tiempo'
-                            : (esTardanza ? 'Tardanza' : 'Sin marcar'),
-                        style: TextStyle(
-                          color: badgeColor,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('Hora registrada:', style: TextStyle(color: Color(0xFF64748B), fontSize: 13)),
-                      Text(hora, style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF0F172A), fontSize: 13)),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('Punto de control:', style: TextStyle(color: Color(0xFF64748B), fontSize: 13)),
-                      Text(punto, style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF0F172A), fontSize: 13)),
-                    ],
-                  ),
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 10),
-                    child: Divider(height: 1, color: Color(0xFFE2E8F0)),
-                  ),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        Icons.location_on_rounded,
-                        size: 17,
-                        color: activoEnRuta ? const Color(0xFF02634C) : const Color(0xFFEF4444),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'Dónde está el conductor:',
-                              style: TextStyle(
-                                color: Color(0xFF64748B),
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              dondeEsta,
-                              style: const TextStyle(
-                                color: Color(0xFF0F172A),
-                                fontSize: 13,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        activoEnRuta ? Icons.directions_car_filled_rounded : Icons.pause_circle_filled_rounded,
-                        size: 17,
-                        color: activoEnRuta ? const Color(0xFF02634C) : const Color(0xFF64748B),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'Qué está haciendo ahora:',
-                              style: TextStyle(
-                                color: Color(0xFF64748B),
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              queHace,
-                              style: const TextStyle(
-                                color: Color(0xFF0F172A),
-                                fontSize: 13,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ],
               ),
-            ),
-            const SizedBox(height: 18),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton(
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  _mostrarModalRegistrarHoraDemo(item);
-                },
-                style: OutlinedButton.styleFrom(
-                  side: const BorderSide(color: Color(0xFF02634C), width: 1.5),
-                  backgroundColor: const Color(0xFFE6F4F0),
-                  padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 16),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
+              const SizedBox(height: 14),
+
+              // Banda destacada con la fecha y día completo del registro de asistencia
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE6F4F0),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: const Color(0xFF02634C).withValues(alpha: 0.2),
                   ),
                 ),
                 child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     const Icon(
-                      Icons.access_time_filled_rounded,
+                      Icons.calendar_month_rounded,
+                      size: 16,
                       color: Color(0xFF02634C),
-                      size: 19,
                     ),
                     const SizedBox(width: 8),
-                    const Flexible(
+                    Expanded(
                       child: Text(
-                        'Registrar hora que llegó',
-                        style: TextStyle(
+                        fechaLarga,
+                        style: const TextStyle(
                           color: Color(0xFF02634C),
+                          fontSize: 13,
                           fontWeight: FontWeight.w800,
-                          fontSize: 14,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF02634C),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: const Text(
-                        'DEMO',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w900,
-                          fontSize: 10,
-                          letterSpacing: 0.6,
                         ),
                       ),
                     ),
                   ],
                 ),
               ),
-            ),
-            const SizedBox(height: 10),
+
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                ),
+                child: Column(
+                  children: [
+                    _filaDetalleAsistencia(
+                      'Estado de asistencia:',
+                      enTiempo
+                          ? 'A tiempo (Puntual)'
+                          : (esTardanza ? 'Tardanza' : 'Sin marcar'),
+                      colorValor: badgeColor,
+                    ),
+                    _filaDetalleAsistencia(
+                      'Hora registrada:',
+                      hora != '--:--' ? hora : 'Sin registro',
+                    ),
+                    _filaDetalleAsistencia(
+                      'Horario límite:',
+                      '07:30 AM – 08:00 AM',
+                    ),
+                    if (esTardanza)
+                      _filaDetalleAsistencia(
+                        'Retraso y sanción:',
+                        detalleSancion ??
+                            (minRetraso > 0
+                                ? '+$minRetraso min • +2 vueltas de sanción'
+                                : '+2 vueltas de sanción'),
+                        colorValor: const Color(0xFFD97706),
+                      )
+                    else if (enTiempo)
+                      _filaDetalleAsistencia(
+                        'Sanción:',
+                        'Ninguna (llegada puntual)',
+                        colorValor: const Color(0xFF059669),
+                      ),
+                    // (Se quitaron Punto de control, Unidad/Placa, CI, Celular y Estado del conductor para evitar contaminación visual)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: Divider(height: 1, color: Color(0xFFE2E8F0)),
+                    ),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.location_on_rounded,
+                          size: 17,
+                          color: activoEnRuta
+                              ? const Color(0xFF02634C)
+                              : const Color(0xFFEF4444),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                esPropio
+                                    ? 'Mi ubicación:'
+                                    : 'Dónde está el conductor:',
+                                style: const TextStyle(
+                                  color: Color(0xFF64748B),
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                dondeEsta,
+                                style: const TextStyle(
+                                  color: Color(0xFF0F172A),
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          activoEnRuta
+                              ? Icons.directions_car_filled_rounded
+                              : Icons.pause_circle_filled_rounded,
+                          size: 17,
+                          color: activoEnRuta
+                              ? const Color(0xFF02634C)
+                              : const Color(0xFF64748B),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                esPropio
+                                    ? 'Mi estado actual:'
+                                    : 'Qué está haciendo ahora:',
+                                style: const TextStyle(
+                                  color: Color(0xFF64748B),
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                queHace,
+                                style: const TextStyle(
+                                  color: Color(0xFF0F172A),
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            // Solo Admin, Superadmin y Supervisor pueden registrar/editar hora de llegada manual/demo;
+            // ni Conductor ni Secretario de Hacienda (tesorero) pueden modificar asistencias.
+            if (!SesionService.instance.usaVistaConductorOperativa) ...[
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _mostrarModalRegistrarHoraDemo(item);
+                  },
+                  style: OutlinedButton.styleFrom(
+                    side: const BorderSide(color: Color(0xFF02634C), width: 1.5),
+                    backgroundColor: const Color(0xFFE6F4F0),
+                    padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 16),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                  child: const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.access_time_filled_rounded,
+                        color: Color(0xFF02634C),
+                        size: 19,
+                      ),
+                      SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          'Anotar de forma manual',
+                          style: TextStyle(
+                            color: Color(0xFF02634C),
+                            fontWeight: FontWeight.w800,
+                            fontSize: 14,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ] else
+              const SizedBox(height: 16),
             SizedBox(
               width: double.infinity,
               child: ElevatedButton.icon(
@@ -1236,9 +1377,11 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                   ).then((_) => _inicializarMonitoreoGps());
                 },
                 icon: const Icon(Icons.my_location_rounded, size: 19),
-                label: const Text(
-                  'Ver ubicación del conductor',
-                  style: TextStyle(
+                label: Text(
+                  esPropio
+                      ? 'Ver mi ubicación'
+                      : 'Ver ubicación del conductor',
+                  style: const TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 14.5,
                   ),
@@ -1256,19 +1399,29 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
             ),
           ],
         ),
+        ),
       ),
     );
   }
 
   void _mostrarModalRegistrarHoraDemo(Map<String, dynamic> item) {
+    // Bloqueo de seguridad: ni Conductor ni Secretario de Hacienda pueden editar asistencias
+    if (SesionService.instance.usaVistaConductorOperativa) return;
     final idConductor = item['id_conductor']?.toString() ?? '';
     final nombre = item['conductor']?.toString() ?? 'Conductor';
     final unidad = item['unidad']?.toString() ?? '1';
     final horaActual = item['hora']?.toString() ?? '';
 
+    String normalizarHora24(String raw) {
+      final min = ReglasAsistencia.minutosDesdeMedianoche(raw);
+      final hh = (min ~/ 60).clamp(0, 23).toString().padLeft(2, '0');
+      final mm = (min % 60).clamp(0, 59).toString().padLeft(2, '0');
+      return '$hh:$mm';
+    }
+
     String horaSeleccionada = (horaActual.isNotEmpty && horaActual != '--:--')
-        ? horaActual
-        : '08:15 AM';
+        ? normalizarHora24(horaActual)
+        : '08:15';
     bool guardando = false;
 
     showModalBottomSheet(
@@ -1284,8 +1437,8 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
             vueltasPorTardanza: 2,
           );
 
-          final presetsTiempo = ['07:30 AM', '07:45 AM', '08:00 AM'];
-          final presetsAtraso = ['08:05 AM', '08:15 AM', '08:30 AM'];
+          final presetsTiempo = ['07:30', '07:45', '08:00'];
+          final presetsAtraso = ['08:05', '08:15', '08:30'];
 
           Future<void> elegirConReloj() async {
             final min = ReglasAsistencia.minutosDesdeMedianoche(horaSeleccionada);
@@ -1296,25 +1449,36 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
             final picked = await showTimePicker(
               context: ctx,
               initialTime: initial,
+              initialEntryMode: TimePickerEntryMode.inputOnly,
+              helpText: 'Ingresar hora (00 a 23)',
+              hourLabelText: 'Hora',
+              minuteLabelText: 'Minuto',
+              cancelText: 'Cancelar',
+              confirmText: 'Aceptar',
+              errorInvalidText: 'Ingresa una hora válida (00–23 y 00–59)',
               builder: (context, child) {
-                return Theme(
-                  data: Theme.of(context).copyWith(
-                    colorScheme: const ColorScheme.light(
-                      primary: Color(0xFF02634C),
-                      onPrimary: Colors.white,
-                      onSurface: Color(0xFF0F172A),
-                    ),
+                return MediaQuery(
+                  data: MediaQuery.of(context).copyWith(
+                    alwaysUse24HourFormat: true,
                   ),
-                  child: child!,
+                  child: Theme(
+                    data: Theme.of(context).copyWith(
+                      colorScheme: const ColorScheme.light(
+                        primary: Color(0xFF02634C),
+                        onPrimary: Colors.white,
+                        onSurface: Color(0xFF0F172A),
+                      ),
+                    ),
+                    child: child!,
+                  ),
                 );
               },
             );
             if (picked != null) {
               final hh = picked.hour.toString().padLeft(2, '0');
               final mm = picked.minute.toString().padLeft(2, '0');
-              final suf = picked.hour >= 12 ? 'PM' : 'AM';
               setModalState(() {
-                horaSeleccionada = '$hh:$mm $suf';
+                horaSeleccionada = '$hh:$mm';
               });
             }
           }
@@ -1328,7 +1492,7 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
               final lat = (pt?['latitud'] as num?)?.toDouble() ?? _latA;
               final lon = (pt?['longitud'] as num?)?.toDouble() ?? _lonA;
 
-              final res = await AsistenciaRepo.instance.simularLlegada(
+              await AsistenciaRepo.instance.simularLlegada(
                 idConductor: idConductor,
                 idPunto: idPunto,
                 horaSimulada: horaSeleccionada,
@@ -1341,36 +1505,7 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
               if (!mounted) return;
               if (ctx.mounted) Navigator.pop(ctx);
               await _cargarMarcaciones();
-              if (!mounted) return;
-
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  backgroundColor: res.esTardanza
-                      ? const Color(0xFFDC2626)
-                      : const Color(0xFF02634C),
-                  behavior: SnackBarBehavior.floating,
-                  duration: const Duration(seconds: 4),
-                  content: Text(
-                    res.esTardanza
-                        ? '🚨 $nombre llegó a las $horaSeleccionada (+${eval.minutosRetraso} min). Se crearon +2 vueltas de sanción.'
-                        : '✅ $nombre llegó a las $horaSeleccionada (A TIEMPO • Sin sanción).',
-                  ),
-                  action: res.esTardanza
-                      ? SnackBarAction(
-                          label: 'VER SANCIONES',
-                          textColor: Colors.white,
-                          onPressed: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => const SancionesScreen(),
-                              ),
-                            ).then((_) => _cargarMarcaciones());
-                          },
-                        )
-                      : null,
-                ),
-              );
+              // (Se quitó el SnackBar rojo/verde grande "VER SANCIONES" que tapaba la lista tras guardar)
             } finally {
               if (ctx.mounted) {
                 setModalState(() => guardando = false);
@@ -1444,7 +1579,7 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                         border: Border.all(color: const Color(0xFF02634C)),
                       ),
                       child: const Text(
-                        'DEMO',
+                        'MANUAL',
                         style: TextStyle(
                           color: Color(0xFF02634C),
                           fontWeight: FontWeight.w900,
@@ -1514,7 +1649,7 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                 ),
                 const SizedBox(height: 12),
                 const Text(
-                  'A tiempo (07:30 - 08:00 AM • Sin sanción):',
+                  'A tiempo',
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w700,
@@ -1553,7 +1688,7 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                 ),
                 const SizedBox(height: 8),
                 const Text(
-                  'Con atraso (> 08:00 AM • Genera +2 vueltas):',
+                  'Con atraso',
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w700,
@@ -1589,51 +1724,6 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                       ),
                     );
                   }).toList(),
-                ),
-                const SizedBox(height: 12),
-                // Resultado inmediato de la regla
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: eval.esTardanza
-                        ? const Color(0xFFFEF2F2)
-                        : const Color(0xFFF0FDF4),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: eval.esTardanza
-                          ? const Color(0xFFFECACA)
-                          : const Color(0xFFA7F3D0),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        eval.esTardanza
-                            ? Icons.gavel_rounded
-                            : Icons.check_circle_rounded,
-                        size: 18,
-                        color: eval.esTardanza
-                            ? const Color(0xFFDC2626)
-                            : const Color(0xFF059669),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          eval.esTardanza
-                              ? 'ATRASO (+${eval.minutosRetraso} min) → Crea sanción (+2 vueltas)'
-                              : 'A TIEMPO (≤ 08:00 AM) → Sin sanción (0 vueltas)',
-                          style: TextStyle(
-                            color: eval.esTardanza
-                                ? const Color(0xFF991B1B)
-                                : const Color(0xFF065F46),
-                            fontWeight: FontWeight.w800,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
                 ),
                 const SizedBox(height: 16),
                 SizedBox(
@@ -1688,6 +1778,7 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
     final faltaCount = todas.where((m) => m['estado'] == 'falta').length;
 
     return Scaffold(
+      extendBody: true,
       backgroundColor: const Color(0xFFF8FAFC),
       bottomNavigationBar: AppBottomBar(
         currentTab: AppBottomTab.asistencias,
@@ -1703,11 +1794,6 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                 MaterialPageRoute(builder: (_) => const HomeScreen()),
               );
             }
-          } else if (tab == AppBottomTab.vueltas) {
-            Navigator.pushReplacement(
-              context,
-              MaterialPageRoute(builder: (_) => const VueltasScreen()),
-            );
           } else if (tab == AppBottomTab.cuotas) {
             Navigator.pushReplacement(
               context,
@@ -1733,7 +1819,7 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
         color: const Color(0xFF02634C),
         child: SingleChildScrollView(
           physics: const AlwaysScrollableScrollPhysics(
-            parent: BouncingScrollPhysics(),
+            parent: ClampingScrollPhysics(),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1743,17 +1829,23 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
 
               // 2. Contenido del panel
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 124),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Fila de 4 KPIs
-                    _buildKpisRow(todas.length, aTiempoCount, tardanzaCount, faltaCount),
-                    const SizedBox(height: 16),
-
-                    // Tarjeta Puntos de Control GPS
-                    _buildPuntosControlCard(),
-                    const SizedBox(height: 14),
+                    // Fila de 4 KPIs y Puntos de Control GPS: solo visibles para Superadmin, Admin y Supervisor
+                    // (al conductor y Secretario de Hacienda no les sirve un contador grupal de flota)
+                    if (!SesionService.instance.usaVistaConductorOperativa) ...[
+                      _buildKpisRow(
+                        todas.length,
+                        aTiempoCount,
+                        tardanzaCount,
+                        faltaCount,
+                      ),
+                      const SizedBox(height: 16),
+                      _buildPuntosControlCard(),
+                      const SizedBox(height: 14),
+                    ],
 
                     // Botón Monitoreo GPS en Vivo
                     _buildBotonMonitoreoGpsEnVivo(),
@@ -1771,7 +1863,7 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                       tardanzaCount,
                       faltaCount,
                     ),
-                    if (!SesionService.instance.esConductor) ...[
+                    if (!SesionService.instance.usaVistaConductorOperativa) ...[
                       const SizedBox(height: 16),
                       // Botón Ver Reportes
                       _buildBotonVerReportes(),
@@ -1828,7 +1920,7 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    SesionService.instance.esConductor
+                    SesionService.instance.usaVistaConductorOperativa
                         ? 'Mi Asistencia'
                         : 'Control de Asistencias',
                     style: const TextStyle(
@@ -1877,7 +1969,7 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
           iconColor: const Color(0xFF02634C),
           iconBg: const Color(0xFFE6F4F0),
           valor: '$total',
-          label: SesionService.instance.esConductor ? 'Mi Registro' : 'Conductores',
+          label: SesionService.instance.usaVistaConductorOperativa ? 'Mi Registro' : 'Conductores',
           tipo: 'todos',
         ),
         const SizedBox(width: 8),
@@ -2054,7 +2146,7 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                   Navigator.push(
                     context,
                     MaterialPageRoute(
-                      builder: (_) => const PuntosControlScreen(),
+                      builder: (_) => const RutaOficialScreen(),
                     ),
                   ).then((_) => _inicializarMonitoreoGps());
                 },
@@ -2519,7 +2611,7 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                SesionService.instance.esConductor
+                SesionService.instance.usaVistaConductorOperativa
                     ? 'Mi Lista de Asistencia'
                     : 'Últimas Actividades',
                 style: const TextStyle(
@@ -2529,58 +2621,161 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                 ),
               ),
             ),
-            InkWell(
-              onTap: () {
-                setState(() => _filtroEstado = 'todos');
-              },
-              borderRadius: BorderRadius.circular(16),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFE6F4F0),
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'Ver todas',
-                      style: TextStyle(
-                        color: Color(0xFF02634C),
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12,
+            // El botón "Ver todas" solo aplica cuando la directiva filtra la lista de conductores
+            if (!SesionService.instance.usaVistaConductorOperativa)
+              InkWell(
+                onTap: () {
+                  setState(() => _filtroEstado = 'todos');
+                },
+                borderRadius: BorderRadius.circular(16),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE6F4F0),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Ver todas',
+                        style: TextStyle(
+                          color: Color(0xFF02634C),
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12,
+                        ),
                       ),
-                    ),
-                    SizedBox(width: 4),
-                    Icon(
-                      Icons.arrow_forward_ios_rounded,
-                      color: Color(0xFF02634C),
-                      size: 11,
-                    ),
-                  ],
+                      SizedBox(width: 4),
+                      Icon(
+                        Icons.arrow_forward_ios_rounded,
+                        color: Color(0xFF02634C),
+                        size: 11,
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
           ],
         ),
         const SizedBox(height: 12),
 
         if (lista.isEmpty)
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: const Color(0xFFE2E8F0)),
-            ),
-            child: const Center(
-              child: Text(
-                'No hay conductores para mostrar con este filtro',
-                style: TextStyle(color: Color(0xFF64748B), fontSize: 13),
-              ),
-            ),
-          )
+          // Para Conductor / Secretario de Hacienda mostramos una tarjeta clara de "No asististe hoy"
+          // en lugar del texto genérico de filtro de administradores.
+          SesionService.instance.usaVistaConductorOperativa
+              ? Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 22,
+                    horizontal: 18,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: const Color(0xFFFECACA),
+                      width: 1.2,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.03),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    children: [
+                      Container(
+                        width: 52,
+                        height: 52,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFFFEF2F2),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.event_busy_rounded,
+                          color: Color(0xFFDC2626),
+                          size: 28,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        _esFechaHoy
+                            ? 'No asististe hoy'
+                            : 'Sin asistencia en esta fecha',
+                        style: const TextStyle(
+                          color: Color(0xFF0F172A),
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        _esFechaHoy
+                            ? 'Aún no registraste tu llegada hoy ($_fechaCortaSeleccionada).'
+                            : 'No se registró asistencia el $_fechaCortaSeleccionada.',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Color(0xFF64748B),
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEF2F2),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: const Color(0xFFFECACA),
+                          ),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.cancel_rounded,
+                              size: 14,
+                              color: Color(0xFFDC2626),
+                            ),
+                            SizedBox(width: 5),
+                            Text(
+                              'Sin marcar',
+                              style: TextStyle(
+                                color: Color(0xFFDC2626),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              : Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 32,
+                    horizontal: 16,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
+                  child: const Center(
+                    child: Text(
+                      'No hay conductores para mostrar con este filtro',
+                      style: TextStyle(color: Color(0xFF64748B), fontSize: 13),
+                    ),
+                  ),
+                )
         else
           ListView.builder(
             shrinkWrap: true,
@@ -2730,11 +2925,10 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                       ),
                       const SizedBox(height: 8),
 
-                      // Fila de Estado Operativo + Hora de Llegada Grande
-                      Wrap(
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: 10,
-                        runSpacing: 6,
+                      // Fila de Estado Operativo (izquierda) + Etiqueta de marcación alineada a la derecha
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
                           // Punto + Habilitado / Inactivo
                           Row(
@@ -2764,44 +2958,59 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                             ],
                           ),
 
-                          // Etiqueta de Estado y Hora de Llegada más grande y legible
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 4.5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: bgEstado,
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: bordeEstado, width: 1.0),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  estado == 'tiempo'
-                                      ? Icons.check_circle_rounded
-                                      : (estado == 'tardanza'
-                                          ? Icons.access_time_filled_rounded
-                                          : Icons.cancel_rounded),
-                                  size: 15,
-                                  color: colorEstado,
+                          const SizedBox(width: 8),
+
+                          // Etiqueta de Estado y Hora de Llegada alineada hacia la derecha
+                          Flexible(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: bgEstado,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: bordeEstado,
+                                  width: 1.0,
                                 ),
-                                const SizedBox(width: 5),
-                                Text(
-                                  estado == 'tiempo'
-                                      ? (hora != '--:--' ? 'A tiempo • $hora' : 'A tiempo')
-                                      : (estado == 'tardanza'
-                                          ? (hora != '--:--' ? 'Tardanza • $hora' : 'Tardanza')
-                                          : 'Sin marcar'),
-                                  style: TextStyle(
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    estado == 'tiempo'
+                                        ? Icons.check_circle_rounded
+                                        : (estado == 'tardanza'
+                                              ? Icons.access_time_filled_rounded
+                                              : Icons.cancel_rounded),
+                                    size: 15,
                                     color: colorEstado,
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 13.5,
-                                    letterSpacing: 0.1,
                                   ),
-                                ),
-                              ],
+                                  const SizedBox(width: 5),
+                                  Flexible(
+                                    child: Text(
+                                      estado == 'tiempo'
+                                          ? (hora != '--:--'
+                                                ? 'A tiempo • $hora'
+                                                : 'A tiempo')
+                                          : (estado == 'tardanza'
+                                                ? (hora != '--:--'
+                                                      ? 'Tardanza • $hora'
+                                                      : 'Tardanza')
+                                                : 'Sin marcar'),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: colorEstado,
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 13.5,
+                                        letterSpacing: 0.1,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ],

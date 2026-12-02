@@ -47,7 +47,6 @@ class TabInfoGeneral extends StatelessWidget {
         CardEstadoConductor(
           conductor: conductor,
           esActivo: esActivo,
-          onCambiarEstado: onCambiarEstado,
         ),
         const SizedBox(height: 16),
 
@@ -69,6 +68,46 @@ class TabInfoGeneral extends StatelessWidget {
               ),
             ),
           ],
+        ),
+        const SizedBox(height: 24),
+
+        // Acción final de la vista: Eliminar (desactivación lógica) o Reactivar
+        SizedBox(
+          width: double.infinity,
+          child: esActivo
+              ? OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    backgroundColor: const Color(0xFFFEF2F2),
+                    foregroundColor: const Color(0xFFDC2626),
+                    side: const BorderSide(color: Color(0xFFFCA5A5)),
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                  label: const Text(
+                    'Eliminar conductor',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5),
+                  ),
+                  onPressed: () => onCambiarEstado(true),
+                )
+              : ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF10B981),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  icon: const Icon(Icons.check_circle_outline, size: 20),
+                  label: const Text(
+                    'Reactivar conductor',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5),
+                  ),
+                  onPressed: () => onCambiarEstado(false),
+                ),
         ),
       ],
     );

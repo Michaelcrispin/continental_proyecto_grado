@@ -193,7 +193,7 @@ class _CajaDelDiaScreenState extends State<CajaDelDiaScreen> {
                       )
                     : ListView.separated(
                         padding: const EdgeInsets.all(16),
-                        physics: const BouncingScrollPhysics(),
+                        physics: const ClampingScrollPhysics(),
                         itemCount: pagos.length,
                         separatorBuilder: (_, _) => const SizedBox(height: 10),
                         itemBuilder: (ctx, index) {

@@ -1,6 +1,7 @@
 import 'package:uuid/uuid.dart';
 import '../domain/reglas_asistencia.dart';
 import 'database_helper.dart';
+import 'supabase_sync_service.dart';
 
 /// Resultado del proceso de registro de asistencia.
 class ResultadoRegistroAsistencia {
@@ -23,7 +24,7 @@ class ResultadoRegistroAsistencia {
 
 /// Repositorio de Asistencia del sindicato Continental.
 /// Gestiona registro por GPS con validación anti-fraude, manual por supervisor,
-/// simulación, reinicio de pruebas del día y calibración de geocercas.
+/// simulación y reinicio de pruebas del día.
 class AsistenciaRepo {
   AsistenciaRepo._internal();
   static final AsistenciaRepo instance = AsistenciaRepo._internal();
@@ -228,6 +229,8 @@ class AsistenciaRepo {
       }
     });
 
+    SupabaseSyncService.instance.notificarCambioLocal();
+
     // 7. Bitácora de auditoría
     await DatabaseHelper.instance.registrarBitacora(
       accion: 'marcar_asistencia_gps',
@@ -273,6 +276,7 @@ class AsistenciaRepo {
         await txn.delete('asistencia', where: 'fecha = ?', whereArgs: [hoy]);
       }
     });
+    SupabaseSyncService.instance.notificarCambioLocal();
   }
 
   /// Registro manual realizado por un supervisor con justificación obligatoria.
@@ -355,6 +359,8 @@ class AsistenciaRepo {
         await txn.insert('sancion', sancionData!);
       }
     });
+
+    SupabaseSyncService.instance.notificarCambioLocal();
 
     await DatabaseHelper.instance.registrarBitacora(
       accion: 'marcar_asistencia_manual',
@@ -468,9 +474,11 @@ class AsistenciaRepo {
       }
     });
 
+    SupabaseSyncService.instance.notificarCambioLocal();
+
     return ResultadoRegistroAsistencia(
       exito: true,
-      mensaje: '[DEMO] Simulación aplicada: ${eval.estado.toUpperCase()} a las $horaSimulada (${eval.minutosRetraso} min retraso, ${eval.vueltasSancion} vueltas castigo).',
+      mensaje: 'Asistencia manual registrada: ${eval.estado.toUpperCase()} a las $horaSimulada (${eval.minutosRetraso} min retraso, ${eval.vueltasSancion} vueltas castigo).',
       asistencia: asistenciaData,
       sancion: sancionData,
       esTardanza: eval.esTardanza,
@@ -486,30 +494,10 @@ class AsistenciaRepo {
       await txn.delete('sancion', where: 'es_simulada = 1');
       eliminadas = await txn.delete('asistencia', where: 'es_simulada = 1');
     });
+    if (eliminadas > 0) {
+      SupabaseSyncService.instance.notificarCambioLocal();
+    }
     return eliminadas;
-  }
-
-  /// Actualiza las coordenadas y radio de geocerca de un punto de control.
-  Future<void> actualizarPuntoControl({
-    required String idPunto,
-    double? latitud,
-    double? longitud,
-    int? radioM,
-    String? nombre,
-    bool? esPuntoAsistencia,
-  }) async {
-    final db = await DatabaseHelper.instance.database;
-    final updates = <String, dynamic>{
-      'updated_at': DateTime.now().toIso8601String(),
-    };
-    if (latitud != null) updates['latitud'] = latitud;
-    if (longitud != null) updates['longitud'] = longitud;
-    if (radioM != null) updates['radio_m'] = radioM;
-    if (nombre != null) updates['nombre'] = nombre;
-    if (esPuntoAsistencia != null) updates['es_punto_asistencia'] = esPuntoAsistencia ? 1 : 0;
-    if (latitud != null && longitud != null) updates['coord_verificada'] = 1;
-
-    await db.update('punto_de_control', updates, where: 'id_punto = ?', whereArgs: [idPunto]);
   }
 
   /// Resumen estadístico del día de asistencia.
@@ -559,8 +547,9 @@ class AsistenciaRepo {
     final punto = await DatabaseHelper.instance.obtenerPuntoAsistencia();
     final idPunto = punto?['id_punto']?.toString() ?? '';
     if (idPunto.isEmpty) return;
-    final latP = (punto?['latitud'] as num?)?.toDouble() ?? -16.57568833;
-    final lonP = (punto?['longitud'] as num?)?.toDouble() ?? -68.237645;
+    // Coordenadas de respaldo temporales para pruebas en calle (Parada A)
+    final latP = (punto?['latitud'] as num?)?.toDouble() ?? -16.53454833;
+    final lonP = (punto?['longitud'] as num?)?.toDouble() ?? -68.19160500;
 
     final horario = await DatabaseHelper.instance.obtenerHorarioActivo();
     final idHorario = horario?['id_horario']?.toString() ?? 'horario_manana';

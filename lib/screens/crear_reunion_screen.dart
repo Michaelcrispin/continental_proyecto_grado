@@ -20,7 +20,10 @@ class _CrearReunionScreenState extends State<CrearReunionScreen> {
   late final TextEditingController _temaCtrl;
   late final TextEditingController _multaCtrl;
   DateTime _fechaSeleccionada = DateTime.now();
-  bool _iniciarTodosPresentes = true;
+  // Hora programada de la reunión (inicia en la hora actual para permitir pruebas inmediatas si es hoy)
+  TimeOfDay _horaSeleccionada = TimeOfDay.now();
+  // Toda reunión inicia siempre con todos los conductores en 'falta' para ir marcando 'presente' al llamar lista
+  static const bool _iniciarTodosPresentes = false;
   bool _guardando = false;
 
   final List<double> _multasSugeridas = const [20.0, 30.0, 50.0, 100.0];
@@ -29,7 +32,8 @@ class _CrearReunionScreenState extends State<CrearReunionScreen> {
   void initState() {
     super.initState();
     _temaCtrl = TextEditingController();
-    _multaCtrl = TextEditingController(text: '50.00');
+    // Monto inicial entero sin decimales (.00) para mantener coherencia con toda la app
+    _multaCtrl = TextEditingController(text: '50');
   }
 
   @override
@@ -88,12 +92,45 @@ class _CrearReunionScreenState extends State<CrearReunionScreen> {
     if (picked != null) setState(() => _fechaSeleccionada = picked);
   }
 
+  /// Formatea la hora seleccionada en formato 24h claro (ej. "19:30 hrs")
+  String _formatearHoraTexto(TimeOfDay h) {
+    final hh = h.hour.toString().padLeft(2, '0');
+    final mm = h.minute.toString().padLeft(2, '0');
+    return '$hh:$mm hrs';
+  }
+
+  /// Abre el selector de hora oficial con el tema verde corporativo
+  Future<void> _seleccionarHora() async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: _horaSeleccionada,
+      helpText: 'Selecciona la hora de la reunión',
+      cancelText: 'Cancelar',
+      confirmText: 'Aceptar',
+      builder: (ctx, child) => Theme(
+        data: Theme.of(ctx).copyWith(
+          colorScheme: const ColorScheme.light(
+            primary: _kVerdeOscuro,
+            onPrimary: Colors.white,
+            onSurface: _kVerdeOscuro,
+          ),
+        ),
+        child: child ?? const SizedBox(),
+      ),
+    );
+    if (picked != null) setState(() => _horaSeleccionada = picked);
+  }
+
   Future<void> _crearReunion() async {
     if (_guardando || !_formKey.currentState!.validate()) return;
     final tema = _temaCtrl.text.trim();
     final multa = double.tryParse(_multaCtrl.text.trim()) ?? 50.0;
+    // Guardamos fecha y hora juntas en formato 'YYYY-MM-DD HH:mm' para mantener compatibilidad
+    // total con SQLite y Supabase sin modificar la estructura de columnas.
+    final hh = _horaSeleccionada.hour.toString().padLeft(2, '0');
+    final mm = _horaSeleccionada.minute.toString().padLeft(2, '0');
     final fechaStr =
-        '${_fechaSeleccionada.year.toString().padLeft(4, '0')}-${_fechaSeleccionada.month.toString().padLeft(2, '0')}-${_fechaSeleccionada.day.toString().padLeft(2, '0')}';
+        '${_fechaSeleccionada.year.toString().padLeft(4, '0')}-${_fechaSeleccionada.month.toString().padLeft(2, '0')}-${_fechaSeleccionada.day.toString().padLeft(2, '0')} $hh:$mm';
 
     setState(() => _guardando = true);
     try {
@@ -131,7 +168,7 @@ class _CrearReunionScreenState extends State<CrearReunionScreen> {
             child: Form(
               key: _formKey,
               child: ListView(
-                physics: const BouncingScrollPhysics(),
+                physics: const ClampingScrollPhysics(),
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
                 children: [
                   // TÍTULO Y DESCRIPCIÓN DE LA CATEGORÍA
@@ -184,15 +221,17 @@ class _CrearReunionScreenState extends State<CrearReunionScreen> {
                         // Chips rápidos de montos sugeridos
                         SingleChildScrollView(
                           scrollDirection: Axis.horizontal,
-                          physics: const BouncingScrollPhysics(),
+                          physics: const ClampingScrollPhysics(),
                           child: Row(
                             children: _multasSugeridas.map((m) {
                               final sel = (valorActual == m);
                               return Padding(
                                 padding: const EdgeInsets.only(right: 8),
                                 child: InkWell(
-                                  onTap: () => setState(() =>
-                                      _multaCtrl.text = m.toStringAsFixed(2)),
+                                  onTap: () => setState(
+                                    // Se guarda como número entero sin decimales (.00)
+                                    () => _multaCtrl.text = m.toInt().toString(),
+                                  ),
                                   borderRadius: BorderRadius.circular(10),
                                   child: Container(
                                     padding: const EdgeInsets.symmetric(
@@ -240,12 +279,10 @@ class _CrearReunionScreenState extends State<CrearReunionScreen> {
                               Expanded(
                                 child: TextFormField(
                                   controller: _multaCtrl,
-                                  keyboardType:
-                                      const TextInputType.numberWithOptions(
-                                          decimal: true),
+                                  keyboardType: TextInputType.number,
                                   onChanged: (_) => setState(() {}),
                                   decoration: const InputDecoration(
-                                    hintText: '50.00',
+                                    hintText: '50', // Monto entero sin decimales
                                     hintStyle: TextStyle(
                                       color: Color(0xFF94A3B8),
                                       fontSize: 14,
@@ -273,130 +310,105 @@ class _CrearReunionScreenState extends State<CrearReunionScreen> {
 
                   const SizedBox(height: 14),
 
-                  // TARJETA 3: FECHA DE LA REUNIÓN
+                  // TARJETA 3: FECHA Y HORA DE LA REUNIÓN
                   _buildCardContainer(
                     icono: Icons.calendar_month_rounded,
-                    titulo: 'Fecha de la Reunión',
-                    subtitulo: 'Indica el día oficial en que se llevará a cabo',
-                    child: InkWell(
-                      onTap: _seleccionarFecha,
-                      borderRadius: BorderRadius.circular(14),
-                      child: _buildInputContainer(
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Row(
-                              children: [
-                                const Icon(
-                                  Icons.event_available_rounded,
-                                  size: 18,
-                                  color: _kVerdeOscuro,
-                                ),
-                                const SizedBox(width: 10),
-                                Text(
-                                  _formatearFechaTexto(_fechaSeleccionada),
-                                  style: const TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: Color(0xFF0F172A),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const Icon(
-                              Icons.calendar_today_rounded,
-                              size: 18,
-                              color: _kVerdeOscuro,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-
-                  const SizedBox(height: 14),
-
-                  // TARJETA 4: MODO DE LLAMADO DE LISTA
-                  _buildCardContainer(
-                    icono: Icons.checklist_rounded,
-                    titulo: 'Modo de Asistencia Inicial',
+                    titulo: 'Fecha y Hora de la Reunión',
                     subtitulo:
-                        'Define cómo se precargará la lista de los conductores',
-                    child: Row(
+                        'Indica el día y la hora oficial en que se llevará a cabo',
+                    child: Column(
                       children: [
-                        Expanded(
-                          child: _buildRadioCard(
-                            titulo: 'Presentes',
-                            subtitulo: 'Todos presentes',
-                            seleccionado: _iniciarTodosPresentes,
-                            onTap: () =>
-                                setState(() => _iniciarTodosPresentes = true),
+                        // Selector de fecha
+                        InkWell(
+                          onTap: _seleccionarFecha,
+                          borderRadius: BorderRadius.circular(14),
+                          child: _buildInputContainer(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              child: Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Expanded(
+                                    child: Row(
+                                      children: [
+                                        const Icon(
+                                          Icons.event_available_rounded,
+                                          size: 18,
+                                          color: _kVerdeOscuro,
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Text(
+                                            _formatearFechaTexto(
+                                                _fechaSeleccionada),
+                                            style: const TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: Color(0xFF0F172A),
+                                            ),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  const Icon(
+                                    Icons.calendar_today_rounded,
+                                    size: 18,
+                                    color: _kVerdeOscuro,
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: _buildRadioCard(
-                            titulo: 'Falta',
-                            subtitulo: 'Todos con falta',
-                            seleccionado: !_iniciarTodosPresentes,
-                            onTap: () =>
-                                setState(() => _iniciarTodosPresentes = false),
+                        const SizedBox(height: 10),
+                        // Selector de hora
+                        InkWell(
+                          onTap: _seleccionarHora,
+                          borderRadius: BorderRadius.circular(14),
+                          child: _buildInputContainer(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              child: Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.access_time_rounded,
+                                        size: 18,
+                                        color: _kVerdeOscuro,
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Text(
+                                        'Hora: ${_formatearHoraTexto(_horaSeleccionada)}',
+                                        style: const TextStyle(
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: Color(0xFF0F172A),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const Icon(
+                                    Icons.schedule_rounded,
+                                    size: 18,
+                                    color: _kVerdeOscuro,
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
                         ),
                       ],
                     ),
                   ),
 
-                  const SizedBox(height: 14),
-
-                  // TARJETA 5: INFORMACIÓN Y PROCESO
-                  Container(
-                    decoration: BoxDecoration(
-                      color: _kMintBg,
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: _kVerdeOscuro.withOpacity(0.25),
-                        width: 1.2,
-                      ),
-                    ),
-                    padding: const EdgeInsets.all(16),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Icon(
-                          Icons.info_outline_rounded,
-                          color: _kVerdeOscuro,
-                          size: 22,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text(
-                                'Control Automático de Multas',
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w800,
-                                  color: _kVerdeOscuro,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                'Al pasar lista y cerrar la asamblea, a cada conductor con estado "Falta" se le generará automáticamente una cuota por cobrar de Bs. ${valorActual.toStringAsFixed(2)}.',
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  color: Color(0xFF475569),
-                                  height: 1.35,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-
+                  // (Se quitó el selector Presentes/Falta y el recuadro de resumen "Control Automático de Multas" por solicitud del usuario)
                   const SizedBox(height: 20),
                 ],
               ),
@@ -614,63 +626,6 @@ class _CrearReunionScreenState extends State<CrearReunionScreen> {
       ),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
       child: child,
-    );
-  }
-
-  Widget _buildRadioCard({
-    required String titulo,
-    required String subtitulo,
-    required bool seleccionado,
-    required VoidCallback onTap,
-  }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(14),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: seleccionado ? _kMintBg : Colors.white,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: seleccionado ? _kVerdeOscuro : const Color(0xFFE2E8F0),
-            width: seleccionado ? 1.5 : 1.0,
-          ),
-        ),
-        child: Row(
-          children: [
-            Icon(
-              seleccionado
-                  ? Icons.radio_button_checked
-                  : Icons.radio_button_unchecked,
-              color: seleccionado ? _kVerdeOscuro : const Color(0xFF94A3B8),
-              size: 20,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    titulo,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.bold,
-                      color: seleccionado ? _kVerdeOscuro : const Color(0xFF0F172A),
-                    ),
-                  ),
-                  Text(
-                    subtitulo,
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: Color(0xFF64748B),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show Color;
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import '../domain/reglas_asistencia.dart';
@@ -43,8 +44,86 @@ class GpsService {
   /// y el LocationManager satelital nativo (`true`, útil a cielo abierto).
   bool forceLocationManager = false;
 
+  // Stream broadcast único compartido en toda la app para evitar colisiones del EventChannel
+  // nativo de geolocator_android cuando UbicacionVivoService y GpsEnVivoScreen escuchan a la vez.
+  StreamController<Position>? _broadcastCtrl;
+  StreamSubscription<Position>? _subNativa;
+  bool? _forceLocationManagerActivo;
+  bool _foregroundActivo = false;
+  bool _foregroundSolicitado = false;
+  Position? _ultimaPosicionStream;
+  DateTime? _ultimaLecturaStreamEn;
+
+  /// Activa o desactiva el modo Foreground Service (notificación fija + WakeLock) para el
+  /// stream compartido, permitiendo que el GPS siga funcionando con pantalla apagada o en otras apps.
+  void configurarModoSegundoPlano(bool activo) {
+    if (_foregroundSolicitado == activo) return;
+    _foregroundSolicitado = activo;
+    if (_broadcastCtrl != null && _broadcastCtrl!.hasListener) {
+      _conectarStreamNativo();
+    }
+  }
+
+  /// Última lectura recibida por el stream nativo si tiene menos de [maxEdad].
+  Position? obtenerUltimaPosicionFresca({
+    Duration maxEdad = const Duration(seconds: 10),
+  }) {
+    final pos = _ultimaPosicionStream;
+    final ts = _ultimaLecturaStreamEn;
+    if (pos == null || ts == null) return null;
+    if (DateTime.now().difference(ts) > maxEdad) return null;
+    return pos;
+  }
+
+  /// Fuerza la reconexión del stream nativo (por ejemplo, al cambiar [forceLocationManager]).
+  void reiniciarStreamCompartido() {
+    _subNativa?.cancel();
+    _subNativa = null;
+    _forceLocationManagerActivo = null;
+    _foregroundActivo = false;
+    if (_broadcastCtrl != null && _broadcastCtrl!.hasListener) {
+      _conectarStreamNativo();
+    }
+  }
+
+  void _conectarStreamNativo({bool? forzarForeground}) {
+    _subNativa?.cancel();
+    final usarFg = forzarForeground ?? _foregroundSolicitado;
+    _forceLocationManagerActivo = forceLocationManager;
+    _foregroundActivo = usarFg;
+    _subNativa = Geolocator.getPositionStream(
+      locationSettings: _construirAjustesGps(
+        accuracy: LocationAccuracy.bestForNavigation,
+        distanceFilterM: 0,
+        activarForegroundService: usarFg,
+      ),
+    ).listen(
+      (pos) {
+        _ultimaPosicionStream = pos;
+        _ultimaLecturaStreamEn = DateTime.now();
+        final ctrl = _broadcastCtrl;
+        if (ctrl != null && !ctrl.isClosed) {
+          ctrl.add(pos);
+        }
+      },
+      onError: (Object error, StackTrace stack) {
+        // Si Android rechaza iniciar el ForegroundService en algún estado puntual,
+        // degradamos automáticamente a stream normal para nunca perder la señal GPS.
+        if (usarFg) {
+          debugPrint('GpsService: fallback sin ForegroundService por error: $error');
+          _conectarStreamNativo(forzarForeground: false);
+          return;
+        }
+        final ctrl = _broadcastCtrl;
+        if (ctrl != null && !ctrl.isClosed) {
+          ctrl.addError(error, stack);
+        }
+      },
+    );
+  }
+
   /// Configuración nativa de máxima precisión (actualización continua cada 800ms y filtro 0m)
-  /// con ForegroundNotificationConfig activo para evitar que Android congele el stream.
+  /// con ForegroundNotificationConfig + WakeLock cuando está activo el modo segundo plano.
   LocationSettings _construirAjustesGps({
     LocationAccuracy accuracy = LocationAccuracy.bestForNavigation,
     int distanceFilterM = 0,
@@ -62,8 +141,11 @@ class GpsService {
             ? const ForegroundNotificationConfig(
                 notificationTitle: 'Continental Trufi 101 - 127',
                 notificationText:
-                    'Registrando ubicación del recorrido en tiempo real',
-                enableWakeLock: false,
+                    'GPS en vivo y control de vueltas activo en segundo plano',
+                notificationChannelName: 'GPS Continental en Vivo',
+                enableWakeLock: true,
+                setOngoing: true,
+                color: Color(0xFF02634C),
               )
             : null,
       );
@@ -137,19 +219,41 @@ class GpsService {
     }
   }
 
-  /// Retorna un stream continuo en tiempo real (distanceFilter = 0m, bestForNavigation).
+  /// Retorna un stream broadcast único compartido en tiempo real (`distanceFilter = 0m`,
+  /// `bestForNavigation`, actualización cada ~800 ms) para evitar que múltiples pantallas
+  /// se pisen entre sí el canal nativo de Android.
   Stream<Position> obtenerStreamPosicion({
     int distanceFilterM = 0,
     LocationAccuracy accuracy = LocationAccuracy.bestForNavigation,
     bool usarForeground = false,
   }) {
-    return Geolocator.getPositionStream(
-      locationSettings: _construirAjustesGps(
-        accuracy: accuracy,
-        distanceFilterM: distanceFilterM,
-        activarForegroundService: usarForeground,
-      ),
-    );
+    if (usarForeground) {
+      _foregroundSolicitado = true;
+    }
+    if (_broadcastCtrl == null || _broadcastCtrl!.isClosed) {
+      _broadcastCtrl = StreamController<Position>.broadcast(
+        onListen: () {
+          if (_subNativa == null ||
+              _forceLocationManagerActivo != forceLocationManager ||
+              _foregroundActivo != _foregroundSolicitado) {
+            _conectarStreamNativo();
+          }
+        },
+        onCancel: () {
+          // Cuando ya no queda ningún oyente activo, liberamos el chip GPS y la notificación
+          _subNativa?.cancel();
+          _subNativa = null;
+          _forceLocationManagerActivo = null;
+          _foregroundActivo = false;
+        },
+      );
+    } else if (_subNativa != null &&
+        (_forceLocationManagerActivo != forceLocationManager ||
+            _foregroundActivo != _foregroundSolicitado)) {
+      _conectarStreamNativo();
+    }
+
+    return _broadcastCtrl!.stream;
   }
 
   /// Captura y promedia lecturas GPS durante [duracion] (ej. 20 s al calibrar y 5 s al marcar).

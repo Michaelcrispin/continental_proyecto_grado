@@ -50,6 +50,7 @@ dependencies:
   fl_chart: ^1.3.0
   geolocator: ^14.1.2
   flutter_compass: ^0.8.1
+  flutter_activity_recognition: ^4.0.0
 
 dev_dependencies:
   flutter_test:
@@ -113,13 +114,13 @@ flutter_launcher_icons:
   remove_alpha_ios: true
   image_path: "assets/images/app_icon.png"
   min_sdk_android: 21
-  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_background: "#07172E"
   adaptive_icon_foreground: "assets/images/app_icon_foreground.png"
   web:
     generate: true
     image_path: "assets/images/app_icon.png"
-    background_color: "#FFFFFF"
-    theme_color: "#0F2B5B"
+    background_color: "#07172E"
+    theme_color: "#07172E"
   windows:
     generate: true
     image_path: "assets/images/app_icon.png"

@@ -12,19 +12,25 @@ import '../screens/cuotas/widgets/dialogo_informe_whatsapp.dart';
 /// 3. Generación y envío instantáneo del reporte para la Directiva sin redacción manual.
 class InformeSancionesWhatsappDialog extends StatefulWidget {
   final List<Map<String, dynamic>> sanciones;
+  final List<Map<String, dynamic>> ausentes;
   final String horaLimite;
+  final DateTime? fecha;
 
   const InformeSancionesWhatsappDialog({
     super.key,
     required this.sanciones,
+    this.ausentes = const [],
     required this.horaLimite,
+    this.fecha,
   });
 
   /// Abre el modal de vista previa y envío del informe a la Directiva.
   static Future<void> mostrar(
     BuildContext context, {
     required List<Map<String, dynamic>> sanciones,
+    List<Map<String, dynamic>> ausentes = const [],
     required String horaLimite,
+    DateTime? fecha,
   }) {
     return showModalBottomSheet(
       context: context,
@@ -32,139 +38,71 @@ class InformeSancionesWhatsappDialog extends StatefulWidget {
       backgroundColor: Colors.transparent,
       builder: (ctx) => InformeSancionesWhatsappDialog(
         sanciones: sanciones,
+        ausentes: ausentes,
         horaLimite: horaLimite,
+        fecha: fecha,
       ),
     );
   }
 
-  /// Construye el texto oficial con formato profesional para WhatsApp.
+  /// Construye un mensaje corto y directo para WhatsApp:
+  /// 1. Título del sindicato y fecha.
+  /// 2. Aviso de vueltas de castigo.
+  /// 3. Solo los atrasados (con hora de llegada) y los que no vinieron.
   static String construirTextoInforme({
     required List<Map<String, dynamic>> sanciones,
+    List<Map<String, dynamic>> ausentes = const [],
     required String horaLimite,
+    DateTime? fecha,
     String? notaAdicional,
   }) {
-    final now = DateTime.now();
-    final fechaTexto = _formatearFechaLarga(now);
-
-    final total = sanciones.length;
-    int cumplidas = 0;
-    int enCurso = 0;
-    int vueltasAsignadas = 0;
-    int vueltasCumplidas = 0;
-
-    for (final s in sanciones) {
-      final estado = s['estado']?.toString().toLowerCase() ?? '';
-      final asig = (s['vueltas_asignadas'] as num?)?.toInt() ?? 2;
-      final cump = (s['vueltas_cumplidas'] as num?)?.toInt() ?? 0;
-
-      vueltasAsignadas += asig;
-      vueltasCumplidas += cump;
-
-      if (estado == 'cumplida' || (asig > 0 && cump >= asig)) {
-        cumplidas++;
-      } else {
-        enCurso++;
-      }
-    }
-
-    final vueltasPendientes = (vueltasAsignadas - vueltasCumplidas).clamp(0, 9999);
+    final f = fecha ?? DateTime.now();
+    final fechaCorta =
+        '${f.day.toString().padLeft(2, '0')}/${f.month.toString().padLeft(2, '0')}/${f.year}';
 
     final sb = StringBuffer();
-    sb.writeln('📋 *SINDICATO MIXTO DE TRANSPORTES "CONTINENTAL"*');
-    sb.writeln('🏛️ *INFORME DIARIO DE SANCIONES Y TARDANZAS*');
-    sb.writeln('📅 *Fecha:* $fechaTexto');
-    sb.writeln('⏰ *Horario Oficial de Entrada:* 07:30 AM');
-    sb.writeln('⏱️ *Horario Límite de Control:* $horaLimite (Tolerancia: 30 min)');
-    sb.writeln('👮 *Destinado a:* Mesa Directiva y Control de Operaciones');
-    sb.writeln();
-    sb.writeln('════════════════════════════');
-    sb.writeln('📊 *RESUMEN DE CONTROL DEL DÍA:*');
-    sb.writeln('• 🚨 *Total Sanciones por Atraso:* $total');
-    sb.writeln('• ⏳ *En Curso (Cumpliendo vueltas):* $enCurso');
-    sb.writeln('• ✅ *Cumplidas (Sanción levantada):* $cumplidas');
-    sb.writeln('• 🔄 *Vueltas de Castigo Asignadas:* $vueltasAsignadas (+2 por chofer)');
-    sb.writeln('• 🏁 *Vueltas de Castigo Cumplidas:* $vueltasCumplidas');
-    sb.writeln('• ⚠️ *Vueltas de Castigo Pendientes:* $vueltasPendientes');
-    sb.writeln('════════════════════════════');
+    sb.writeln('*SINDICATO DE TRANSPORTE CONTINENTAL TRUFI*');
+    sb.writeln('📅 $fechaCorta');
     sb.writeln();
 
-    if (sanciones.isEmpty) {
-      sb.writeln('✨ *¡JORNADA EJEMPLAR!*');
-      sb.writeln('Ningún conductor registró tardanza el día de hoy. Todos marcaron asistencia dentro del horario reglamentario (≤ $horaLimite).');
+    if (sanciones.isEmpty && ausentes.isEmpty) {
+      sb.writeln('Sin atrasos ni faltas registrados el día de hoy.');
     } else {
-      sb.writeln('🚗 *DETALLE DE CONDUCTORES SANCIONADOS:*');
-      sb.writeln();
+      if (sanciones.isNotEmpty) {
+        sb.writeln('*ATRASADOS:*');
+        sb.writeln(
+          'Los siguientes compañeros tendrán que cumplir sus vueltas de castigo. Las vueltas se tomarán en cuenta a partir de las 9:00 de la noche en adelante:',
+        );
+        for (int i = 0; i < sanciones.length; i++) {
+          final s = sanciones[i];
+          final nombre = s['conductor_nombre']?.toString() ?? 'Conductor';
+          final llegada =
+              (s['hora_llegada'] ?? s['hora'] ?? '--:--').toString().trim();
+          sb.writeln('${i + 1}. *$nombre* — Atrasado • Llegó: $llegada');
+        }
+      }
 
-      for (int i = 0; i < sanciones.length; i++) {
-        final s = sanciones[i];
-        final nombre = s['conductor_nombre']?.toString() ?? 'Conductor';
-        final llegada = s['hora']?.toString() ??
-            s['hora_llegada']?.toString() ??
-            '--:--';
-        final retraso = (s['minutos_retraso'] as num?)?.toInt() ?? 0;
-        final asig = (s['vueltas_asignadas'] as num?)?.toInt() ?? 2;
-        final cump = (s['vueltas_cumplidas'] as num?)?.toInt() ?? 0;
-        final esCumplida = s['estado']?.toString().toLowerCase() == 'cumplida' ||
-            (asig > 0 && cump >= asig);
-
-        final iconoEstado = esCumplida ? '🟢' : (cump > 0 ? '🟡' : '🔴');
-        final textoEstado = esCumplida
-            ? 'CUMPLIDA (Castigo completado)'
-            : 'EN CURSO (Faltan ${asig - cump} vueltas)';
-
-        sb.writeln('${i + 1}. $iconoEstado *$nombre*');
-        sb.writeln('   • ⏰ Llegada registrada: $llegada ${retraso > 0 ? '(+$retraso min de atraso)' : ''}');
-        sb.writeln('   • 🔄 Progreso de vueltas: $cump de $asig cumplidas');
-        sb.writeln('   • 📌 Estado: *$textoEstado*');
-        sb.writeln('   • 🚫 Cierre en sistema: ${esCumplida ? 'Levantado / Concluido' : 'Bloqueado hasta completar vueltas'}');
-        sb.writeln();
+      if (ausentes.isNotEmpty) {
+        if (sanciones.isNotEmpty) sb.writeln();
+        sb.writeln('*NO VINIERON:*');
+        sb.writeln(
+          'Los siguientes compañeros no podrán trabajar en la ruta Puente Bolivia:',
+        );
+        for (int i = 0; i < ausentes.length; i++) {
+          final a = ausentes[i];
+          final nombre =
+              (a['nombre'] ?? a['conductor_nombre'] ?? 'Conductor').toString();
+          sb.writeln('${i + 1}. *$nombre* — No vino');
+        }
       }
     }
-
-    sb.writeln('════════════════════════════');
-    sb.writeln('🌙 *CONTROL NOCTURNO POR GPS:*');
-    sb.writeln('Conforme a la reglamentación sindical, las vueltas de castigo se cumplen a partir de las 21:00 PM en el circuito Cruce Villadela ⇄ Teleférico Amarillo y son verificadas satelitalmente.');
 
     if (notaAdicional != null && notaAdicional.trim().isNotEmpty) {
       sb.writeln();
-      sb.writeln('📝 *Observaciones de Administración:*');
       sb.writeln(notaAdicional.trim());
     }
 
-    sb.writeln();
-    sb.writeln('_Reporte automático generado por el Sistema de Control Continental._');
-
     return sb.toString().trim();
-  }
-
-  static String _formatearFechaLarga(DateTime f) {
-    const dias = [
-      'Lunes',
-      'Martes',
-      'Miércoles',
-      'Jueves',
-      'Viernes',
-      'Sábado',
-      'Domingo'
-    ];
-    const meses = [
-      'Enero',
-      'Febrero',
-      'Marzo',
-      'Abril',
-      'Mayo',
-      'Junio',
-      'Julio',
-      'Agosto',
-      'Septiembre',
-      'Octubre',
-      'Noviembre',
-      'Diciembre'
-    ];
-
-    final nomDia = dias[(f.weekday - 1).clamp(0, 6)];
-    final nomMes = meses[(f.month - 1).clamp(0, 11)];
-    return '$nomDia, ${f.day.toString().padLeft(2, '0')} de $nomMes de ${f.year}';
   }
 
   @override
@@ -185,7 +123,9 @@ class _InformeSancionesWhatsappDialogState
     _msgCtrl = TextEditingController(
       text: InformeSancionesWhatsappDialog.construirTextoInforme(
         sanciones: widget.sanciones,
+        ausentes: widget.ausentes,
         horaLimite: widget.horaLimite,
+        fecha: widget.fecha,
       ),
     );
   }
@@ -201,7 +141,9 @@ class _InformeSancionesWhatsappDialogState
     setState(() {
       _msgCtrl.text = InformeSancionesWhatsappDialog.construirTextoInforme(
         sanciones: widget.sanciones,
+        ausentes: widget.ausentes,
         horaLimite: widget.horaLimite,
+        fecha: widget.fecha,
         notaAdicional: _notaCtrl.text,
       );
     });
@@ -340,7 +282,7 @@ class _InformeSancionesWhatsappDialogState
           Expanded(
             child: SingleChildScrollView(
               padding: EdgeInsets.fromLTRB(20, 14, 20, bottomInset + 16),
-              physics: const BouncingScrollPhysics(),
+              physics: const ClampingScrollPhysics(),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [

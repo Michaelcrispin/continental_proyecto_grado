@@ -5,7 +5,9 @@ import '../core/formato_moneda.dart';
 import '../core/permisos.dart';
 import '../services/economia_repo.dart';
 import '../services/sesion_service.dart';
+import '../services/supabase_sync_service.dart';
 import '../widgets/avatar_conductor.dart';
+import 'cuotas/widgets/dialogo_cobro.dart';
 import 'cuotas/widgets/dialogo_recibo_modal.dart';
 import 'cuotas/widgets/selector_conductores_sheet.dart';
 import 'cuotas/widgets/selector_dia_mes_dialog.dart';
@@ -64,6 +66,40 @@ String _fmtIso(DateTime d) {
   return '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 }
 
+/// Parsea la fecha límite de pago de una ronda (`YYYY-MM-DD`) como fecha local sin hora.
+DateTime? _parseFechaSoloDia(String? iso) {
+  if (iso == null || iso.trim().length < 10) return null;
+  final partes = iso.trim().substring(0, 10).split('-');
+  if (partes.length != 3) return null;
+  final y = int.tryParse(partes[0]);
+  final m = int.tryParse(partes[1]);
+  final d = int.tryParse(partes[2]);
+  if (y == null || m == null || d == null) return null;
+  return DateTime(y, m, d);
+}
+
+/// Devuelve la fecha exacta a partir de la cual se habilita una ronda:
+/// el mismo día de su fecha de pago (`fecha_limite`), sin abrirse días antes.
+DateTime? _fechaHabilitacionRonda(Map<String, dynamic> r) {
+  return _parseFechaSoloDia(r['fecha_limite']?.toString());
+}
+
+/// Indica si una ronda aún no llega a su fecha de pago y debe mostrarse
+/// en gris/bloqueada ("PROGRAMADO" / "PRÓXIMA") sin permitir cobrar ni entregar todavía.
+bool _esRondaFuturaBloqueada(Map<String, dynamic> r) {
+  final estado = r['estado']?.toString().toLowerCase() ?? 'pendiente';
+  if (estado == 'entregada') return false;
+  final pagados = (r['aportes_pagados'] as num?)?.toInt() ?? 0;
+  final recaudado = (r['total_recaudado'] as num?)?.toDouble() ?? 0.0;
+  if (pagados > 0 || recaudado > 0.01) return false;
+
+  final fechaHab = _fechaHabilitacionRonda(r);
+  if (fechaHab == null) return false;
+  final ahora = DateTime.now();
+  final hoy = DateTime(ahora.year, ahora.month, ahora.day);
+  return hoy.isBefore(fechaHab);
+}
+
 /// Vista E11: Pasanaku (Gestión de fondos rotativos, sorteo transparente de turnos,
 /// doble calendario de pago vs. entrega de pozo, cobros y actas de entrega).
 class PasanacoScreen extends StatefulWidget {
@@ -81,11 +117,28 @@ class _PasanacoScreenState extends State<PasanacoScreen> {
   @override
   void initState() {
     super.initState();
+    SupabaseSyncService.instance.cambiosRemotosNotifier.addListener(
+      _onCambiosRemotos,
+    );
     _cargarPasanacos();
   }
 
-  Future<void> _cargarPasanacos() async {
-    setState(() => _isLoading = true);
+  @override
+  void dispose() {
+    SupabaseSyncService.instance.cambiosRemotosNotifier.removeListener(
+      _onCambiosRemotos,
+    );
+    super.dispose();
+  }
+
+  void _onCambiosRemotos() {
+    if (mounted) _cargarPasanacos(silencioso: true);
+  }
+
+  Future<void> _cargarPasanacos({bool silencioso = false}) async {
+    if (!silencioso) {
+      setState(() => _isLoading = true);
+    }
     try {
       final lista = await EconomiaRepo.instance.listarPasanacos();
       if (mounted) {
@@ -1225,39 +1278,7 @@ class _CrearPasanacoScreenState extends State<CrearPasanacoScreen> {
                           ),
                         ),
                       ),
-                      const SizedBox(height: 10),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF8FAFC),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: const Color(0xFFE2E8F0)),
-                        ),
-                        child: const Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Icon(
-                              Icons.info_outline_rounded,
-                              size: 17,
-                              color: _kVerdeOscuro,
-                            ),
-                            SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Cada conductor seleccionado aporta su cuota en cada ronda y recibirá el pozo completo una vez cuando le toque su turno.',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: _kSlateMuted,
-                                  height: 1.35,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                      // (Se quitó el recuadro informativo "Cada conductor seleccionado aporta su cuota..." por solicitud del usuario)
                     ],
                   ),
                 ),
@@ -1618,14 +1639,26 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
                 (_anguloDestinoRuleta - _anguloInicioRuleta) * t;
           });
         });
+    SupabaseSyncService.instance.cambiosRemotosNotifier.addListener(
+      _onCambiosRemotos,
+    );
     _cargarTodo();
   }
 
   @override
   void dispose() {
+    SupabaseSyncService.instance.cambiosRemotosNotifier.removeListener(
+      _onCambiosRemotos,
+    );
     _wheelCtrl.dispose();
     _tabController.dispose();
     super.dispose();
+  }
+
+  void _onCambiosRemotos() {
+    if (mounted && !_girandoRuleta && !_sorteandoTodo) {
+      _cargarTodo(silencioso: true);
+    }
   }
 
   bool get _sorteoConfirmado {
@@ -1672,8 +1705,10 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
         pendientes.first;
   }
 
-  Future<void> _cargarTodo() async {
-    setState(() => _isLoading = true);
+  Future<void> _cargarTodo({bool silencioso = false}) async {
+    if (!silencioso) {
+      setState(() => _isLoading = true);
+    }
     try {
       final p = await EconomiaRepo.instance.obtenerPasanacoPorId(
         widget.idPasanaco,
@@ -2333,6 +2368,21 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
   // COBRO DE APORTES DENTRO DE LA RONDA (CON RECIBO OFICIAL VERDE)
   // ---------------------------------------------------------------------------
   void _abrirSheetAportesRonda(Map<String, dynamic> ronda) async {
+    // Bloqueo de seguridad: impedir abrir cobros en rondas que aún no llegan a su semana
+    if (_esRondaFuturaBloqueada(ronda)) {
+      final fHab = _fechaHabilitacionRonda(ronda);
+      final fHabStr = fHab != null ? _formatearFechaConDia(fHab) : '';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Esta ronda aún no inicia. Se habilitará el $fHabStr.',
+          ),
+          backgroundColor: const Color(0xFF475569),
+        ),
+      );
+      return;
+    }
+
     final idRonda = ronda['id_ronda'].toString();
     final nroRonda = ronda['numero_ronda']?.toString() ?? '1';
     final fPagoStr = _formatearIsoConDia(ronda['fecha_limite']?.toString());
@@ -2362,299 +2412,715 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
   // ENTREGA DEL POZO AL BENEFICIARIO DE LA RONDA
   // ---------------------------------------------------------------------------
   void _confirmarEntregarPozoRonda(Map<String, dynamic> ronda) {
+    // Bloqueo de seguridad: impedir entregar en rondas futuras aún bloqueadas
+    if (_esRondaFuturaBloqueada(ronda)) {
+      final fHab = _fechaHabilitacionRonda(ronda);
+      final fHabStr = fHab != null ? _formatearFechaConDia(fHab) : '';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Aún no se puede realizar esta entrega. Disponible desde el $fHabStr.',
+          ),
+          backgroundColor: const Color(0xFF475569),
+        ),
+      );
+      return;
+    }
+
     final total = (ronda['monto_total'] as num?)?.toDouble() ?? 0.0;
     final recaudado = (ronda['total_recaudado'] as num?)?.toDouble() ?? 0.0;
     final pagados = (ronda['aportes_pagados'] as num?)?.toInt() ?? 0;
     final esperados = (ronda['total_aportes_esperados'] as num?)?.toInt() ?? 0;
     final beneficiario = ronda['beneficiario_nombre']?.toString() ?? '';
+    final ci = ronda['beneficiario_ci']?.toString() ?? '';
+    final foto = ronda['beneficiario_foto']?.toString();
     final nroRonda = ronda['numero_ronda']?.toString() ?? '1';
+    final nombrePasanaco = _pasanaco?['nombre']?.toString() ?? 'Pasanaku';
     final faltaRecaudar = (total - recaudado).clamp(0.0, double.infinity);
+
+    // Bloqueo obligatorio: no se permite entregar hasta que TODOS hayan pagado su aporte completo
+    if (esperados <= 0 || pagados < esperados || faltaRecaudar > 0.01) {
+      final faltantes = (esperados - pagados).clamp(0, esperados);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'No se puede entregar todavía. Faltan $faltantes participante(s) por pagar (${formatearBs(faltaRecaudar)}).',
+          ),
+          backgroundColor: const Color(0xFFDC2626),
+        ),
+      );
+      return;
+    }
+
     final obsCtrl = TextEditingController();
 
+    // Modal de confirmación de entrega con el mismo diseño visual oficial del DialogoReciboModal
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-        title: Row(
-          children: [
-            const Icon(Icons.redeem_rounded, color: _kVerdeOscuro),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                'Entregar Pozo · Ronda #$nroRonda',
-                style: const TextStyle(
-                  fontWeight: FontWeight.w800,
-                  fontSize: 16,
-                ),
+      barrierDismissible: true,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: Container(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(24),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x220F2B5B),
+                    blurRadius: 28,
+                    offset: Offset(0, 12),
+                  ),
+                ],
               ),
-            ),
-          ],
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: _kMintBg,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Row(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(22, 18, 22, 22),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    AvatarConductor(
-                      nombre: beneficiario,
-                      foto: ronda['beneficiario_foto']?.toString(),
-                      radio: 20,
+                    // Fila superior estilo recibo: etiqueta oficial + botón cerrar
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _kMintBg,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            'ENTREGA · RONDA #$nroRonda',
+                            style: const TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              color: _kVerdeOscuro,
+                              letterSpacing: 0.6,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          icon: const Icon(
+                            Icons.close_rounded,
+                            color: Color(0xFF94A3B8),
+                            size: 22,
+                          ),
+                          splashRadius: 18,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
+
+                    // Insignia circular verde con halo suave idéntica al recibo
+                    Container(
+                      width: 60,
+                      height: 60,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFECFDF5),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: const Color(0xFFA7F3D0),
+                          width: 2,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: const Color(
+                              0xFF10B981,
+                            ).withValues(alpha: 0.18),
+                            blurRadius: 16,
+                            offset: const Offset(0, 5),
+                          ),
+                        ],
+                      ),
+                      child: const Icon(
+                        Icons.redeem_rounded,
+                        color: Color(0xFF059669),
+                        size: 32,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    // Títulos principales
+                    const Text(
+                      'Entregar',
+                      style: TextStyle(
+                        fontSize: 21,
+                        fontWeight: FontWeight.w800,
+                        color: _kVerdeOscuro,
+                        letterSpacing: -0.3,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 3),
+                    const Text(
+                      'Sindicato Mixto Continental Trufi',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: Color(0xFF64748B),
+                        fontWeight: FontWeight.w500,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Tarjeta degradada destacada con el monto total a entregar
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 14,
+                        horizontal: 16,
+                      ),
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          colors: [_kMintBg, Color(0xFFDCFCE7)],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                        ),
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: const Color(0xFFA7F3D0)),
+                      ),
                       child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Text(
-                            'Conductor que recoge el pozo:',
+                            'MONTO A ENTREGAR',
                             style: TextStyle(
                               fontSize: 11,
+                              fontWeight: FontWeight.bold,
                               color: _kVerdeOscuro,
+                              letterSpacing: 0.8,
                             ),
                           ),
+                          const SizedBox(height: 4),
                           Text(
-                            beneficiario,
+                            formatearBs(total),
                             style: const TextStyle(
-                              fontWeight: FontWeight.w800,
-                              fontSize: 14.5,
-                              color: _kSlateDark,
-                            ),
-                          ),
-                          Text(
-                            'Pozo Total: ${formatearBs(total)}',
-                            style: const TextStyle(
+                              fontSize: 27,
                               fontWeight: FontWeight.w900,
-                              fontSize: 13,
                               color: _kVerdeOscuro,
+                              letterSpacing: -0.5,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 3.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: _kVerdeOscuro,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.verified_rounded,
+                                  color: Colors.white,
+                                  size: 13,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  '$esperados DE $esperados APORTES COMPLETOS',
+                                  style: const TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.white,
+                                    letterSpacing: 0.4,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],
                       ),
                     ),
+                    const SizedBox(height: 14),
+
+                    // Tarjeta de detalles estilo recibo (Beneficiario, Pasanaku y Turno)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Column(
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              AvatarConductor(
+                                nombre: beneficiario,
+                                foto: foto,
+                                radio: 17,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'Beneficiario',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        color: Color(0xFF64748B),
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    Text(
+                                      beneficiario,
+                                      style: const TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: _kSlateDark,
+                                      ),
+                                    ),
+                                    if (ci.isNotEmpty)
+                                      Text(
+                                        'CI: $ci',
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          color: Color(0xFF64748B),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const Divider(height: 18, color: Color(0xFFE2E8F0)),
+                          _filaActa('Pasanaku:', nombrePasanaco),
+                          const SizedBox(height: 6),
+                          _filaActa('Ronda / Turno:', 'Turno #$nroRonda'),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    // Campo de observación opcional estilizado
+                    TextField(
+                      controller: obsCtrl,
+                      style: const TextStyle(fontSize: 13),
+                      decoration: InputDecoration(
+                        labelText: 'Observación de entrega (opcional)',
+                        hintText: 'Ej. Entregado en efectivo en parada Villadela',
+                        filled: true,
+                        fillColor: const Color(0xFFF8FAFC),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: const BorderSide(
+                            color: Color(0xFFE2E8F0),
+                          ),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: const BorderSide(
+                            color: Color(0xFFE2E8F0),
+                          ),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: const BorderSide(
+                            color: _kVerdeOscuro,
+                            width: 1.5,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+
+                    // Botones inferiores en fila uniforme estilo oficial
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: const Color(0xFF475569),
+                              side: const BorderSide(color: Color(0xFFCBD5E1)),
+                              padding: const EdgeInsets.symmetric(vertical: 13),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                            ),
+                            child: const Text(
+                              'Cancelar',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 13.5,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          flex: 2,
+                          child: ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: _kVerdeOscuro,
+                              foregroundColor: Colors.white,
+                              elevation: 0,
+                              padding: const EdgeInsets.symmetric(vertical: 13),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                            ),
+                            onPressed: () async {
+                              Navigator.pop(ctx);
+                              try {
+                                await EconomiaRepo.instance
+                                    .entregarRondaPasanaco(
+                                      ronda['id_ronda'].toString(),
+                                      observacion: obsCtrl.text.trim(),
+                                    );
+                                await _cargarTodo();
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Entrega de ${formatearBs(total)} registrada para $beneficiario.',
+                                      ),
+                                      backgroundColor: _kVerdeOscuro,
+                                    ),
+                                  );
+                                }
+                              } catch (e) {
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('Error: $e'),
+                                      backgroundColor: Colors.red,
+                                    ),
+                                  );
+                                }
+                              }
+                            },
+                            icon: const Icon(
+                              Icons.check_circle_outline_rounded,
+                              size: 18,
+                            ),
+                            label: const Text(
+                              'Confirmar Entrega',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 13.5,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ],
                 ),
               ),
-              const SizedBox(height: 12),
-              if (faltaRecaudar > 0.01)
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFEF3C7),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFF59E0B)),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(
-                        Icons.warning_amber_rounded,
-                        color: Color(0xFFB45309),
-                        size: 20,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Atención: Se han cobrado $pagados de $esperados aportes (${formatearBs(recaudado)}). Aún falta recaudar ${formatearBs(faltaRecaudar)}.',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: Color(0xFF92400E),
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              else
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: _kMintBg,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.check_circle_rounded,
-                        color: _kVerdeOscuro,
-                        size: 18,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Los $esperados participantes pagaron su cuota (${formatearBs(recaudado)} completos).',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: _kVerdeOscuro,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: obsCtrl,
-                decoration: InputDecoration(
-                  labelText: 'Observación de entrega (opcional)',
-                  hintText: 'Ej. Entregado en efectivo en parada Villadela',
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-              ),
-            ],
+            ),
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text(
-              'Cancelar',
-              style: TextStyle(color: _kSlateMuted),
-            ),
-          ),
-          ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: _kVerdeOscuro,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-            onPressed: () async {
-              Navigator.pop(ctx);
-              try {
-                await EconomiaRepo.instance.entregarRondaPasanaco(
-                  ronda['id_ronda'].toString(),
-                  observacion: obsCtrl.text.trim(),
-                );
-                await _cargarTodo();
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        'Pozo de ${formatearBs(total)} entregado a $beneficiario.',
-                      ),
-                      backgroundColor: _kVerdeOscuro,
-                    ),
-                  );
-                }
-              } catch (e) {
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('Error: $e'),
-                      backgroundColor: Colors.red,
-                    ),
-                  );
-                }
-              }
-            },
-            icon: const Icon(Icons.check_circle_outline_rounded, size: 18),
-            label: const Text('Confirmar Entrega del Pozo'),
-          ),
-        ],
       ),
     );
   }
 
+  /// Comprobante de entrega ya realizada, con el mismo diseño oficial de DialogoReciboModal.
   void _mostrarActaEntregaPozo(Map<String, dynamic> ronda) {
     final total = (ronda['monto_total'] as num?)?.toDouble() ?? 0.0;
     final beneficiario = ronda['beneficiario_nombre']?.toString() ?? '';
     final ci = ronda['beneficiario_ci']?.toString() ?? '';
+    final foto = ronda['beneficiario_foto']?.toString();
     final nroRonda = ronda['numero_ronda']?.toString() ?? '1';
+    final nombrePasanaco = _pasanaco?['nombre']?.toString() ?? 'Pasanaku';
     final fEntrega = _formatearIsoConDia(ronda['fecha_entrega']?.toString());
     final obs = ronda['observacion_entrega']?.toString();
 
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-        contentPadding: const EdgeInsets.all(22),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 56,
-              height: 56,
-              decoration: const BoxDecoration(
-                color: _kMintBg,
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.verified_rounded,
-                color: _kVerdeOscuro,
-                size: 32,
-              ),
-            ),
-            const SizedBox(height: 10),
-            const Text(
-              'ACTA DE ENTREGA DE POZO',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w900,
-                color: _kVerdeOscuro,
-                letterSpacing: 0.5,
-              ),
-            ),
-            Text(
-              '${_pasanaco?['nombre'] ?? 'Pasanaku'} · Ronda #$nroRonda',
-              style: const TextStyle(fontSize: 12, color: _kSlateMuted),
-            ),
-            const SizedBox(height: 14),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(14),
+      barrierDismissible: true,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: Container(
               decoration: BoxDecoration(
-                color: const Color(0xFFF8FAFC),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: const Color(0xFFE2E8F0)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _filaActa('Beneficiario:', beneficiario),
-                  const SizedBox(height: 6),
-                  _filaActa('Cédula (CI):', ci),
-                  const SizedBox(height: 6),
-                  _filaActa('Turno / Ronda:', 'Turno #$nroRonda'),
-                  const SizedBox(height: 6),
-                  _filaActa('Monto Entregado:', formatearBs(total)),
-                  const SizedBox(height: 6),
-                  _filaActa('Fecha de Entrega:', fEntrega),
-                  if (obs != null && obs.isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    _filaActa('Observación:', obs),
-                  ],
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(24),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x220F2B5B),
+                    blurRadius: 28,
+                    offset: Offset(0, 12),
+                  ),
                 ],
               ),
-            ),
-            const SizedBox(height: 16),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: _kVerdeOscuro,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(22, 18, 22, 22),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _kMintBg,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Text(
+                            'COMPROBANTE OFICIAL',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              color: _kVerdeOscuro,
+                              letterSpacing: 0.6,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          icon: const Icon(
+                            Icons.close_rounded,
+                            color: Color(0xFF94A3B8),
+                            size: 22,
+                          ),
+                          splashRadius: 18,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ],
+                    ),
+                    Container(
+                      width: 60,
+                      height: 60,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFECFDF5),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: const Color(0xFFA7F3D0),
+                          width: 2,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: const Color(
+                              0xFF10B981,
+                            ).withValues(alpha: 0.18),
+                            blurRadius: 16,
+                            offset: const Offset(0, 5),
+                          ),
+                        ],
+                      ),
+                      child: const Icon(
+                        Icons.check_circle_rounded,
+                        color: Color(0xFF059669),
+                        size: 34,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Comprobante de Entrega',
+                      style: TextStyle(
+                        fontSize: 21,
+                        fontWeight: FontWeight.w800,
+                        color: _kVerdeOscuro,
+                        letterSpacing: -0.3,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 3),
+                    const Text(
+                      'Sindicato Mixto Continental Trufi',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: Color(0xFF64748B),
+                        fontWeight: FontWeight.w500,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 16),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 14,
+                        horizontal: 16,
+                      ),
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          colors: [_kMintBg, Color(0xFFDCFCE7)],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                        ),
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: const Color(0xFFA7F3D0)),
+                      ),
+                      child: Column(
+                        children: [
+                          const Text(
+                            'MONTO ENTREGADO',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              color: _kVerdeOscuro,
+                              letterSpacing: 0.8,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            formatearBs(total),
+                            style: const TextStyle(
+                              fontSize: 27,
+                              fontWeight: FontWeight.w900,
+                              color: _kVerdeOscuro,
+                              letterSpacing: -0.5,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 3.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: _kVerdeOscuro,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.verified_rounded,
+                                  color: Colors.white,
+                                  size: 13,
+                                ),
+                                SizedBox(width: 4),
+                                Text(
+                                  'ENTREGA CONFIRMADA',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.white,
+                                    letterSpacing: 0.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              AvatarConductor(
+                                nombre: beneficiario,
+                                foto: foto,
+                                radio: 17,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'Beneficiario',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        color: Color(0xFF64748B),
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    Text(
+                                      beneficiario,
+                                      style: const TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: _kSlateDark,
+                                      ),
+                                    ),
+                                    if (ci.isNotEmpty)
+                                      Text(
+                                        'CI: $ci',
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          color: Color(0xFF64748B),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const Divider(height: 18, color: Color(0xFFE2E8F0)),
+                          _filaActa('Pasanaku:', nombrePasanaco),
+                          const SizedBox(height: 6),
+                          _filaActa('Turno / Ronda:', 'Turno #$nroRonda'),
+                          const SizedBox(height: 6),
+                          _filaActa('Fecha de Entrega:', fEntrega),
+                          if (obs != null && obs.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            _filaActa('Observación:', obs),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: _kVerdeOscuro,
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          padding: const EdgeInsets.symmetric(vertical: 13),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        onPressed: () => Navigator.pop(ctx),
+                        child: const Text(
+                          'Cerrar',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 14,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cerrar'),
               ),
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -2685,16 +3151,6 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
   @override
   Widget build(BuildContext context) {
     final nombre = _pasanaco?['nombre']?.toString() ?? 'Detalle del Pasanaku';
-    final aporte = (_pasanaco?['monto_aporte'] as num?)?.toDouble() ?? 0.0;
-    final periodicidad = _pasanaco?['periodicidad']?.toString() ?? 'semanal';
-    final diasMargen =
-        (_pasanaco?['dias_margen_entrega'] as num?)?.toInt() ?? 2;
-    final pozoTotal = aporte * _participantes.length;
-    final entregadas = _rondas
-        .where(
-          (r) => (r['estado']?.toString().toLowerCase() ?? '') == 'entregada',
-        )
-        .length;
 
     final esSoloSorteo = !_sorteoConfirmado;
 
@@ -2748,17 +3204,18 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
                   fontWeight: FontWeight.w800,
                   fontSize: 13,
                 ),
-                tabs: [
+                // Pestañas limpias sin conteos entre paréntesis
+                tabs: const [
                   Tab(
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.format_list_numbered_rounded,
                       size: 18,
                     ),
-                    text: 'Orden de Turnos (${_participantes.length})',
+                    text: 'Orden de Turnos',
                   ),
                   Tab(
-                    icon: const Icon(Icons.calendar_month_rounded, size: 18),
-                    text: 'Rondas y Pagos ($entregadas/${_participantes.length})',
+                    icon: Icon(Icons.calendar_month_rounded, size: 18),
+                    text: 'Rondas y Pagos',
                   ),
                 ],
               ),
@@ -2767,105 +3224,12 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
           ? const Center(child: CircularProgressIndicator(color: _kVerdeOscuro))
           : esSoloSorteo
               ? _buildTabSorteoYTurnos()
-              : Column(
+              // (Se quitó la franja blanca superior "Pozo por Turno / Aporte / Margen Entrega" por solicitud del usuario)
+              : TabBarView(
+                  controller: _tabController,
                   children: [
-                    // Resumen superior
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 12,
-                      ),
-                      decoration: const BoxDecoration(
-                        color: Colors.white,
-                        border: Border(
-                          bottom: BorderSide(color: Color(0xFFE2E8F0)),
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text(
-                                'Pozo por Turno',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: _kSlateMuted,
-                                ),
-                              ),
-                              Text(
-                                formatearBs(pozoTotal),
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w900,
-                                  color: _kVerdeOscuro,
-                                ),
-                              ),
-                            ],
-                          ),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              Text(
-                                'Aporte ($periodicidad)',
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  color: _kSlateMuted,
-                                ),
-                              ),
-                              Text(
-                                formatearBs(aporte),
-                                style: const TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w800,
-                                  color: _kSlateDark,
-                                ),
-                              ),
-                            ],
-                          ),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              const Text(
-                                'Margen Entrega',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: _kSlateMuted,
-                                ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: _kMintBg,
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Text(
-                                  '+$diasMargen día(s) tras pago',
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w800,
-                                    color: _kVerdeOscuro,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                    Expanded(
-                      child: TabBarView(
-                        controller: _tabController,
-                        children: [
-                          _buildTabSorteoYTurnos(),
-                          _buildTabRondasYPagos(),
-                        ],
-                      ),
-                    ),
+                    _buildTabSorteoYTurnos(),
+                    _buildTabRondasYPagos(),
                   ],
                 ),
     );
@@ -3751,8 +4115,6 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
 
   // LISTA DE TURNOS CUANDO EL SORTEO YA ESTÁ CONFIRMADO Y BLOQUEADO
   Widget _buildListaTurnosConfirmados() {
-    final metodo = (_pasanaco?['metodo_sorteo']?.toString() ?? 'ruleta')
-        .toUpperCase();
     final mapaRondaPorTurno = <int, Map<String, dynamic>>{};
     for (final r in _rondas) {
       final n = (r['numero_ronda'] as num?)?.toInt() ?? 0;
@@ -3762,47 +4124,7 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 30),
       children: [
-        Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: _kMintBg,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: _kVerdeOscuro.withValues(alpha: 0.35)),
-          ),
-          child: Row(
-            children: [
-              const Icon(
-                Icons.verified_user_rounded,
-                color: _kVerdeOscuro,
-                size: 24,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Acta de Sorteo Confirmada y Bloqueada',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w900,
-                        fontSize: 13.5,
-                        color: _kVerdeOscuro,
-                      ),
-                    ),
-                    Text(
-                      'Modalidad utilizada: $metodo · El orden de entregas es definitivo.',
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        color: _kSlateDark,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
+        // (Se quitó el banner "Acta de Sorteo Confirmada y Bloqueada" para mantener la lista más limpia)
         ..._participantes.asMap().entries.map((entry) {
           final i = entry.key;
           final p = entry.value;
@@ -3810,6 +4132,10 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
           final ronda = mapaRondaPorTurno[turno];
           final entregada =
               (ronda?['estado']?.toString().toLowerCase() ?? '') == 'entregada';
+          // Si la ronda no fue entregada y ya está dentro de su semana de cobro/entrega,
+          // es el turno actual ("EN PROCESO"); los turnos futuros quedan como "PROGRAMADO".
+          final enProceso =
+              !entregada && ronda != null && !_esRondaFuturaBloqueada(ronda);
 
           final fechas = (turno >= 1 && turno <= _fechasProyectadas.length)
               ? _fechasProyectadas[turno - 1]
@@ -3837,7 +4163,10 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
               border: Border.all(
                 color: entregada
                     ? _kVerdeOscuro.withValues(alpha: 0.45)
-                    : const Color(0xFFE2E8F0),
+                    : (enProceso
+                          ? const Color(0xFFF59E0B)
+                          : const Color(0xFFE2E8F0)),
+                width: enProceso ? 1.4 : 1.0,
               ),
             ),
             child: Row(
@@ -3846,7 +4175,9 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
                   width: 44,
                   height: 44,
                   decoration: BoxDecoration(
-                    color: entregada ? _kVerdeOscuro : _kMintBg,
+                    color: entregada
+                        ? _kVerdeOscuro
+                        : (enProceso ? const Color(0xFFFEF3C7) : _kMintBg),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   alignment: Alignment.center,
@@ -3855,7 +4186,11 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
                     style: TextStyle(
                       fontWeight: FontWeight.w900,
                       fontSize: 15,
-                      color: entregada ? Colors.white : _kVerdeOscuro,
+                      color: entregada
+                          ? Colors.white
+                          : (enProceso
+                                ? const Color(0xFFB45309)
+                                : _kVerdeOscuro),
                     ),
                   ),
                 ),
@@ -3888,7 +4223,7 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
                         ),
                       ),
                       Text(
-                        'Día que recoge su pozo: $fRecojo',
+                        'Fecha de entrega: $fRecojo',
                         style: const TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w800,
@@ -3898,21 +4233,32 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
                     ],
                   ),
                 ),
+                // Etiqueta dinámica: ENTREGADO (verde), EN PROCESO (ámbar si es su semana) o PROGRAMADO (gris)
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
                     vertical: 4,
                   ),
                   decoration: BoxDecoration(
-                    color: entregada ? _kMintBg : const Color(0xFFF1F5F9),
+                    color: entregada
+                        ? _kMintBg
+                        : (enProceso
+                              ? const Color(0xFFFEF3C7)
+                              : const Color(0xFFF1F5F9)),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
-                    entregada ? 'RECIBIÓ POZO' : 'PROGRAMADO',
+                    entregada
+                        ? 'ENTREGADO'
+                        : (enProceso ? 'EN PROCESO' : 'PROGRAMADO'),
                     style: TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.w800,
-                      color: entregada ? _kVerdeOscuro : _kSlateMuted,
+                      color: entregada
+                          ? _kVerdeOscuro
+                          : (enProceso
+                                ? const Color(0xFFB45309)
+                                : _kSlateMuted),
                     ),
                   ),
                 ),
@@ -4002,11 +4348,19 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
     final nro = (r['numero_ronda'] as num?)?.toInt() ?? 1;
     final estado = r['estado']?.toString().toLowerCase() ?? 'pendiente';
     final isEntregada = estado == 'entregada';
+    // Determina si la ronda todavía está lejos de su fecha (fuera de su semana de cobro)
+    final isBloqueada = _esRondaFuturaBloqueada(r);
+    final fechaHab = _fechaHabilitacionRonda(r);
+    final fHabStr = fechaHab != null ? _formatearFechaConDia(fechaHab) : '';
+
     final total = (r['monto_total'] as num?)?.toDouble() ?? 0.0;
     final recaudado = (r['total_recaudado'] as num?)?.toDouble() ?? 0.0;
     final pagados = (r['aportes_pagados'] as num?)?.toInt() ?? 0;
     final totalAportes = (r['total_aportes_esperados'] as num?)?.toInt() ?? 0;
     final pozoCompleto = total > 0 && recaudado >= (total - 0.01);
+    // Solo se habilita entregar el pozo cuando el 100% de los participantes ya pagó su aporte
+    final todosPagaron =
+        totalAportes > 0 && pagados >= totalAportes && pozoCompleto;
 
     final fPagoStr = _formatearIsoConDia(r['fecha_limite']?.toString());
     final fRecojoRaw = r['fecha_entrega_programada']?.toString();
@@ -4026,21 +4380,26 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
       margin: const EdgeInsets.only(bottom: 14),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        // Las rondas futuras bloqueadas se muestran en tono gris suave para distinguirlas de la ronda activa
+        color: isBloqueada ? const Color(0xFFF1F5F9) : Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
           color: isEntregada
               ? _kVerdeOscuro.withValues(alpha: 0.45)
-              : const Color(0xFFE2E8F0),
+              : (isBloqueada
+                    ? const Color(0xFFCBD5E1)
+                    : const Color(0xFFE2E8F0)),
           width: 1.2,
         ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.03),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
+        boxShadow: isBloqueada
+            ? null
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.03),
+                  blurRadius: 8,
+                  offset: const Offset(0, 2),
+                ),
+              ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -4054,7 +4413,9 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
                   vertical: 4,
                 ),
                 decoration: BoxDecoration(
-                  color: _kVerdeOscuro,
+                  color: isBloqueada
+                      ? const Color(0xFF94A3B8)
+                      : _kVerdeOscuro,
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Text(
@@ -4075,24 +4436,43 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
                 decoration: BoxDecoration(
                   color: isEntregada
                       ? _kMintBg
-                      : (pozoCompleto
-                            ? const Color(0xFFDCFCE7)
-                            : const Color(0xFFFEF3C7)),
+                      : (isBloqueada
+                            ? const Color(0xFFE2E8F0)
+                            : (pozoCompleto
+                                  ? const Color(0xFFDCFCE7)
+                                  : const Color(0xFFFEF3C7))),
                   borderRadius: BorderRadius.circular(10),
                 ),
-                child: Text(
-                  isEntregada
-                      ? 'POZO ENTREGADO'
-                      : (pozoCompleto
-                            ? 'POZO LISTO PARA ENTREGAR'
-                            : 'EN RECAUDACIÓN'),
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w800,
-                    color: isEntregada || pozoCompleto
-                        ? _kVerdeOscuro
-                        : const Color(0xFFB45309),
-                  ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (isBloqueada) ...[
+                      const Icon(
+                        Icons.lock_clock_rounded,
+                        size: 12,
+                        color: Color(0xFF475569),
+                      ),
+                      const SizedBox(width: 4),
+                    ],
+                    Text(
+                      isEntregada
+                          ? 'ENTREGADO'
+                          : (isBloqueada
+                                ? 'PRÓXIMA'
+                                : (pozoCompleto
+                                      ? 'LISTO PARA ENTREGAR'
+                                      : 'EN RECAUDACIÓN')),
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w800,
+                        color: isEntregada || (!isBloqueada && pozoCompleto)
+                            ? _kVerdeOscuro
+                            : (isBloqueada
+                                  ? const Color(0xFF475569)
+                                  : const Color(0xFFB45309)),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -4100,63 +4480,72 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
 
           const SizedBox(height: 12),
 
-          // Beneficiario que recoge el pozo
-          Row(
-            children: [
-              AvatarConductor(
-                nombre: r['beneficiario_nombre']?.toString() ?? '',
-                foto: r['beneficiario_foto']?.toString(),
-                radio: 22,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+          // Beneficiario que recoge el pozo (atenuado en gris si la ronda aún no inicia)
+          Opacity(
+            opacity: isBloqueada ? 0.65 : 1.0,
+            child: Row(
+              children: [
+                AvatarConductor(
+                  nombre: r['beneficiario_nombre']?.toString() ?? '',
+                  foto: r['beneficiario_foto']?.toString(),
+                  radio: 22,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Recoge en este turno:',
+                        style: TextStyle(fontSize: 11, color: _kSlateMuted),
+                      ),
+                      Text(
+                        r['beneficiario_nombre']?.toString() ?? '',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 15,
+                          color: isBloqueada
+                              ? const Color(0xFF475569)
+                              : _kSlateDark,
+                        ),
+                      ),
+                      Text(
+                        'CI: ${r['beneficiario_ci']} · Turno #$nro',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: _kSlateMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    const Text(
-                      'Recoge el pozo en este turno:',
-                      style: TextStyle(fontSize: 11, color: _kSlateMuted),
-                    ),
                     Text(
-                      r['beneficiario_nombre']?.toString() ?? '',
-                      style: const TextStyle(
+                      formatearBs(total),
+                      style: TextStyle(
                         fontWeight: FontWeight.w900,
-                        fontSize: 15,
-                        color: _kSlateDark,
+                        fontSize: 16,
+                        color: isBloqueada
+                            ? const Color(0xFF64748B)
+                            : _kVerdeOscuro,
                       ),
                     ),
                     Text(
-                      'CI: ${r['beneficiario_ci']} · Turno #$nro',
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        color: _kSlateMuted,
+                      isBloqueada
+                          ? 'En espera'
+                          : 'Recaudado: ${formatearBs(recaudado)}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: isBloqueada ? _kSlateMuted : _kTeal,
                       ),
                     ),
                   ],
                 ),
-              ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    formatearBs(total),
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w900,
-                      fontSize: 16,
-                      color: _kVerdeOscuro,
-                    ),
-                  ),
-                  Text(
-                    'Recaudado: ${formatearBs(recaudado)}',
-                    style: const TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: _kTeal,
-                    ),
-                  ),
-                ],
-              ),
-            ],
+              ],
+            ),
           ),
 
           const SizedBox(height: 12),
@@ -4168,9 +4557,15 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
                 child: Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF8FAFC),
+                    color: isBloqueada
+                        ? const Color(0xFFE2E8F0).withValues(alpha: 0.55)
+                        : const Color(0xFFF8FAFC),
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                    border: Border.all(
+                      color: isBloqueada
+                          ? const Color(0xFFCBD5E1)
+                          : const Color(0xFFE2E8F0),
+                    ),
                   ),
                   child: Row(
                     children: [
@@ -4193,10 +4588,12 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
                             ),
                             Text(
                               fPagoStr,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w800,
-                                color: _kSlateDark,
+                                color: isBloqueada
+                                    ? const Color(0xFF475569)
+                                    : _kSlateDark,
                               ),
                             ),
                           ],
@@ -4211,18 +4608,22 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
                 child: Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: _kMintBg,
+                    color: isBloqueada
+                        ? const Color(0xFFE2E8F0).withValues(alpha: 0.55)
+                        : _kMintBg,
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: _kVerdeOscuro.withValues(alpha: 0.3),
+                      color: isBloqueada
+                          ? const Color(0xFFCBD5E1)
+                          : _kVerdeOscuro.withValues(alpha: 0.3),
                     ),
                   ),
                   child: Row(
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.redeem_rounded,
                         size: 18,
-                        color: _kVerdeOscuro,
+                        color: isBloqueada ? _kSlateMuted : _kVerdeOscuro,
                       ),
                       const SizedBox(width: 8),
                       Expanded(
@@ -4231,11 +4632,13 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
                           children: [
                             Text(
                               isEntregada
-                                  ? '2. Pozo entregado el:'
-                                  : '2. Recoge el pozo el:',
-                              style: const TextStyle(
+                                  ? '2. Entregado el:'
+                                  : '2. Fecha de entrega:',
+                              style: TextStyle(
                                 fontSize: 10,
-                                color: _kVerdeOscuro,
+                                color: isBloqueada
+                                    ? _kSlateMuted
+                                    : _kVerdeOscuro,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
@@ -4245,10 +4648,12 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
                                       r['fecha_entrega']?.toString(),
                                     )
                                   : fRecojoStr,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w900,
-                                color: _kVerdeOscuro,
+                                color: isBloqueada
+                                    ? const Color(0xFF475569)
+                                    : _kVerdeOscuro,
                               ),
                             ),
                           ],
@@ -4263,37 +4668,89 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
 
           const SizedBox(height: 12),
 
-          // Barra de progreso de aportes
-          ClipRRect(
-            borderRadius: BorderRadius.circular(6),
-            child: LinearProgressIndicator(
-              value: progreso,
-              minHeight: 6,
-              backgroundColor: const Color(0xFFE2E8F0),
-              valueColor: const AlwaysStoppedAnimation<Color>(_kVerdeOscuro),
-            ),
-          ),
-
-          const SizedBox(height: 10),
-
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'Aportes pagados: $pagados de $totalAportes',
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  color: _kSlateMuted,
-                ),
+          // Si la ronda es futura (bloqueada), mostramos aviso gris en vez de la barra y botones activos
+          if (isBloqueada) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFE2E8F0).withValues(alpha: 0.7),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFCBD5E1)),
               ),
-              Row(
+              child: Row(
                 children: [
-                  OutlinedButton.icon(
+                  const Icon(
+                    Icons.lock_outline_rounded,
+                    size: 16,
+                    color: Color(0xFF475569),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      fHabStr.isNotEmpty
+                          ? 'Disponible a partir del $fHabStr'
+                          : 'Aún no disponible hasta su fecha de pago',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF475569),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ] else ...[
+            // Barra de progreso de aportes
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: LinearProgressIndicator(
+                value: progreso,
+                minHeight: 6,
+                backgroundColor: const Color(0xFFE2E8F0),
+                valueColor: const AlwaysStoppedAnimation<Color>(_kVerdeOscuro),
+              ),
+            ),
+
+            const SizedBox(height: 8),
+
+            // Fila de progreso de aportes (separada de los botones para evitar overflow horizontal en pantallas angostas)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Aportes pagados: $pagados de $totalAportes',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: _kSlateMuted,
+                  ),
+                ),
+                Text(
+                  '${(progreso * 100).round()}%',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: _kVerdeOscuro,
+                  ),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 10),
+
+            // Botones de acción en fila propia con Expanded para distribuirse de forma uniforme sin desbordar
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
                     onPressed: () => _abrirSheetAportesRonda(r),
                     icon: const Icon(Icons.checklist_rounded, size: 16),
                     label: Text(
                       widget.puedeEditar ? 'Cobrar / Ver' : 'Ver Aportes',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w800,
@@ -4304,44 +4761,62 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
                       side: const BorderSide(color: _kVerdeOscuro),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
-                        vertical: 6,
+                        vertical: 10,
                       ),
                       shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(12),
                       ),
                     ),
                   ),
-                  if (!isEntregada && widget.puedeEditar) ...[
-                    const SizedBox(width: 8),
-                    ElevatedButton.icon(
-                      onPressed: () => _confirmarEntregarPozoRonda(r),
-                      icon: const Icon(
-                        Icons.redeem_rounded,
+                ),
+                if (!isEntregada && widget.puedeEditar) ...[
+                  const SizedBox(width: 8),
+                  Expanded(
+                    // Botón deshabilitado (en gris con candado) hasta que todos los participantes paguen al 100%
+                    child: ElevatedButton.icon(
+                      onPressed: todosPagaron
+                          ? () => _confirmarEntregarPozoRonda(r)
+                          : null,
+                      icon: Icon(
+                        todosPagaron
+                            ? Icons.redeem_rounded
+                            : Icons.lock_outline_rounded,
                         size: 16,
-                        color: Colors.white,
+                        color: todosPagaron
+                            ? Colors.white
+                            : const Color(0xFF94A3B8),
                       ),
-                      label: const Text(
-                        'Entregar Pozo',
+                      label: Text(
+                        'Entregar',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 12,
-                          color: Colors.white,
+                          color: todosPagaron
+                              ? Colors.white
+                              : const Color(0xFF94A3B8),
                           fontWeight: FontWeight.w800,
                         ),
                       ),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: _kVerdeOscuro,
+                        disabledBackgroundColor: const Color(0xFFE2E8F0),
+                        disabledForegroundColor: const Color(0xFF94A3B8),
+                        elevation: 0,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,
-                          vertical: 6,
+                          vertical: 10,
                         ),
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(12),
                         ),
                       ),
                     ),
-                  ] else if (isEntregada) ...[
-                    const SizedBox(width: 8),
-                    TextButton.icon(
+                  ),
+                ] else if (isEntregada) ...[
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextButton.icon(
                       onPressed: () => _mostrarActaEntregaPozo(r),
                       icon: const Icon(
                         Icons.receipt_long_rounded,
@@ -4349,19 +4824,31 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
                         color: _kVerdeOscuro,
                       ),
                       label: const Text(
-                        'Acta',
+                        'Ver Acta',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w800,
                           color: _kVerdeOscuro,
                         ),
                       ),
+                      style: TextButton.styleFrom(
+                        backgroundColor: _kMintBg,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 10,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
                     ),
-                  ],
+                  ),
                 ],
-              ),
-            ],
-          ),
+              ],
+            ),
+          ],
         ],
       ),
     );
@@ -4527,129 +5014,52 @@ class _AportesRondaSheetState extends State<_AportesRondaSheet> {
     }
   }
 
+  /// Abre el modal oficial `DialogoCobro` (con monto editable y selección Efectivo / Pago con QR,
+  /// compatible también con pagos mixtos) para cobrar el aporte de esta ronda de Pasanaku.
   Future<void> _cobrarAporteDirecto(Map<String, dynamic> a) async {
-    final saldo = (a['saldo'] as num?)?.toDouble() ?? 0.0;
-    final nombreCond = a['conductor_nombre']?.toString() ?? 'Conductor';
+    final montoCuota = (a['monto'] as num?)?.toDouble() ?? 0.0;
+    final montoPagado = (a['monto_pagado'] as num?)?.toDouble() ?? 0.0;
+    final saldo =
+        (a['saldo'] as num?)?.toDouble() ??
+        (montoCuota - montoPagado).clamp(0.0, double.infinity);
     final idCuota = a['id_cuota'].toString();
-    String metodo = 'efectivo';
+    final idTipoCuota = a['id_tipo_cuota']?.toString() ?? '';
+    final nombreCuota =
+        a['tipo_nombre']?.toString() ?? 'Pasanaku · Ronda #${widget.nroRonda}';
 
-    final confirmar = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-          title: Text(
-            'Cobrar Aporte · Ronda #${widget.nroRonda}',
-            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Conductor: $nombreCond',
-                style: const TextStyle(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 14,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Importe a cobrar: ${formatearBs(saldo)}',
-                style: const TextStyle(
-                  fontWeight: FontWeight.w900,
-                  fontSize: 16,
-                  color: _kVerdeOscuro,
-                ),
-              ),
-              const SizedBox(height: 14),
-              const Text(
-                'Método de pago:',
-                style: TextStyle(fontSize: 12, color: _kSlateMuted),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: ChoiceChip(
-                      label: const Text('Efectivo'),
-                      selected: metodo == 'efectivo',
-                      selectedColor: _kVerdeOscuro,
-                      labelStyle: TextStyle(
-                        color: metodo == 'efectivo'
-                            ? Colors.white
-                            : _kSlateDark,
-                        fontWeight: FontWeight.bold,
-                      ),
-                      onSelected: (_) =>
-                          setDialogState(() => metodo = 'efectivo'),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: ChoiceChip(
-                      label: const Text('QR / Transferencia'),
-                      selected: metodo == 'qr',
-                      selectedColor: _kVerdeOscuro,
-                      labelStyle: TextStyle(
-                        color: metodo == 'qr' ? Colors.white : _kSlateDark,
-                        fontWeight: FontWeight.bold,
-                      ),
-                      onSelected: (_) => setDialogState(() => metodo = 'qr'),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancelar'),
-            ),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: _kVerdeOscuro,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              onPressed: () => Navigator.pop(ctx, true),
-              icon: const Icon(Icons.check_circle_outline_rounded, size: 18),
-              label: const Text('Confirmar Cobro'),
-            ),
-          ],
-        ),
-      ),
+    final cobrado = await DialogoCobro.mostrar(
+      context,
+      conductor: {
+        'id_conductor': a['id_conductor'],
+        'conductor_nombre': a['conductor_nombre'] ?? 'Conductor',
+        'conductor_ci': a['conductor_ci'] ?? '',
+        'conductor_foto': a['conductor_foto'],
+        'conductor_telefono': a['conductor_telefono'],
+        'monto_total': montoCuota,
+        'monto_pagado': montoPagado,
+        'monto_falta': saldo,
+      },
+      idTipoCuota: idTipoCuota,
+      cuotaNombre: nombreCuota,
+      montoInicial: saldo,
+      idCuotaEspecifica: idCuota,
+      conceptoCuota: a['concepto']?.toString(),
+      montoMaximo: saldo,
     );
 
-    if (confirmar == true) {
-      try {
-        final recibo = await EconomiaRepo.instance.registrarPago(
-          idCuota: idCuota,
-          monto: saldo,
-          metodo: metodo,
-          idUsuario: SesionService.instance.idUsuario ?? 'sistema',
-        );
-        await _cargar();
-        widget.onCambio();
-        if (mounted) {
-          await DialogoReciboModal.mostrar(context, recibo);
-        }
-      } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-          );
-        }
-      }
+    if (cobrado == true) {
+      await _cargar();
+      widget.onCambio();
     }
   }
 
-  void _verReciboExistente(Map<String, dynamic> a) {
+  Future<void> _verReciboExistente(Map<String, dynamic> a) async {
+    // Consultamos también el desglose Efectivo + QR por si el aporte se pagó de forma mixta
+    final idCuota = a['id_cuota']?.toString() ?? '';
+    final desglose = idCuota.isNotEmpty
+        ? await EconomiaRepo.instance.obtenerDesgloseMetodosCuota(idCuota)
+        : const {'efectivo': 0.0, 'qr': 0.0};
+    if (!mounted) return;
     final datosRecibo = {
       'nro_recibo': a['ultimo_nro_recibo'] ?? 'REC-000000',
       'fecha': a['ultima_fecha_pago'] ?? a['fecha'] ?? '',
@@ -4663,6 +5073,8 @@ class _AportesRondaSheetState extends State<_AportesRondaSheet> {
       'conductor_ci': a['conductor_ci'] ?? '',
       'total_cuota': a['monto'] ?? 0.0,
       'saldo_restante': a['saldo'] ?? 0.0,
+      'desglose_efectivo': desglose['efectivo'] ?? 0.0,
+      'desglose_qr': desglose['qr'] ?? 0.0,
     };
     DialogoReciboModal.mostrar(context, datosRecibo);
   }
@@ -4802,7 +5214,9 @@ class _AportesRondaSheetState extends State<_AportesRondaSheet> {
                                   Text(
                                     isPagado
                                         ? 'Aporte pagado (${formatearBs((a['monto'] as num?)?.toDouble() ?? 0)})'
-                                        : 'Pendiente: ${formatearBs(saldo)}',
+                                        : (((a['monto_pagado'] as num?)?.toDouble() ?? 0.0) > 0.001
+                                              ? 'Pagó: ${formatearBs((a['monto_pagado'] as num).toDouble())} · Falta: ${formatearBs(saldo)}'
+                                              : 'Pendiente: ${formatearBs(saldo)}'),
                                     style: TextStyle(
                                       fontSize: 11.5,
                                       fontWeight: FontWeight.w700,

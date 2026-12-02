@@ -37,6 +37,16 @@ class CuotaCard extends StatelessWidget {
     final progreso = (cantPagados / total).clamp(0.0, 1.0);
     final esCompleta = (cantPagados >= totalConductores && totalConductores > 0) ||
         cuota['estado_calculado'] == 'completada';
+    final catNorm = (categoria ?? '').toLowerCase().trim();
+    final esProgramada = catNorm == 'canaston' || catNorm == 'pasanaco';
+    final pendientesCobroHoy =
+        (cuota['pendientes_cobro_hoy'] as num?)?.toInt() ?? 0;
+    final pendientesAtrasados =
+        (cuota['pendientes_atrasados'] as num?)?.toInt() ?? 0;
+    final mostrarCobrarHoy =
+        !esCompleta && esProgramada && pendientesCobroHoy > 0;
+    final tieneAtrasados =
+        !esCompleta && esProgramada && pendientesAtrasados > 0;
 
     final icono = _getIcono(nombre, categoria: categoria);
 
@@ -45,7 +55,12 @@ class CuotaCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: const Color(0xFFE2E8F0), width: 1.1),
+        border: Border.all(
+          color: mostrarCobrarHoy
+              ? const Color(0xFFA8E6C8)
+              : const Color(0xFFE2E8F0),
+          width: mostrarCobrarHoy ? 1.4 : 1.1,
+        ),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.03),
@@ -205,6 +220,161 @@ class CuotaCard extends StatelessWidget {
                     ),
                   ],
                 ),
+
+                // 4. Recuadro inferior: verde "Cobrar hoy" y/o rojo "Cobro atrasado"
+                //    (solo Canastón y Pasanaku)
+                if (mostrarCobrarHoy && tieneAtrasados) ...[
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 9,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _kVerdeOscuro,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(
+                                Icons.event_available_rounded,
+                                color: Colors.white,
+                                size: 15,
+                              ),
+                              const SizedBox(width: 5),
+                              Flexible(
+                                child: Text(
+                                  'Cobrar hoy · $pendientesCobroHoy',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 9,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFEF2F2),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: const Color(0xFFFCA5A5),
+                              width: 1.1,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(
+                                Icons.warning_amber_rounded,
+                                color: Color(0xFFDC2626),
+                                size: 15,
+                              ),
+                              const SizedBox(width: 5),
+                              Flexible(
+                                child: Text(
+                                  'Atrasados · $pendientesAtrasados',
+                                  style: const TextStyle(
+                                    color: Color(0xFFDC2626),
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ] else if (mostrarCobrarHoy) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _kVerdeOscuro,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(
+                          Icons.event_available_rounded,
+                          color: Colors.white,
+                          size: 16,
+                        ),
+                        const SizedBox(width: 7),
+                        Text(
+                          'Cobrar hoy · $pendientesCobroHoy ${pendientesCobroHoy == 1 ? 'pendiente' : 'pendientes'}',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.2,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ] else if (tieneAtrasados) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFEF2F2),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: const Color(0xFFFCA5A5),
+                        width: 1.1,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(
+                          Icons.warning_amber_rounded,
+                          color: Color(0xFFDC2626),
+                          size: 16,
+                        ),
+                        const SizedBox(width: 7),
+                        Text(
+                          'Cobro atrasado · $pendientesAtrasados ${pendientesAtrasados == 1 ? 'pendiente' : 'pendientes'}',
+                          style: const TextStyle(
+                            color: Color(0xFFDC2626),
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.2,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
           ),

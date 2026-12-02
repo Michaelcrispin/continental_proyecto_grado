@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../core/validador_password.dart';
+import '../widgets/password_requisitos_card.dart';
 import '../widgets/wave_header.dart';
 import '../services/database_helper.dart';
 import 'login_screen.dart';
@@ -25,11 +27,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
   void _handleRegister() async {
     final nombre = _nombreController.text.trim();
     final ci = _ciController.text.trim();
-    final pass1 = _pass1Controller.text.trim();
-    final pass2 = _pass2Controller.text.trim();
+    final pass1 = _pass1Controller.text;
+    final pass2 = _pass2Controller.text;
 
     if (nombre.isEmpty || ci.isEmpty || pass1.isEmpty || pass2.isEmpty) {
       setState(() => _errorMessage = 'Por favor, completa todos los campos.');
+      return;
+    }
+
+    final errorPass = ValidadorPassword.validar(pass1, obligatorio: true);
+    if (errorPass != null) {
+      setState(() => _errorMessage = errorPass);
       return;
     }
 
@@ -153,6 +161,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       });
                     },
                   ),
+                  PasswordRequisitosCard(controller: _pass1Controller),
                   const SizedBox(height: 14),
                   _buildPasswordField(
                     controller: _pass2Controller,

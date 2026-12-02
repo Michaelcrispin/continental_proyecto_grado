@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import '../core/permisos.dart';
+import '../core/validador_password.dart';
 import '../services/database_helper.dart';
 import '../services/sesion_service.dart';
 import '../widgets/app_snackbar.dart';
 import '../widgets/avatar_conductor.dart';
+import '../widgets/password_requisitos_card.dart';
 
 const _kVerdeOscuro = Color(0xFF02634C);
 const _kMintBg = Color(0xFFE6F4F0);
@@ -63,11 +65,12 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
     }
   }
 
-  // Lista exclusiva de miembros del Directorio (superadmin, admin, supervisor, tesorero)
+  // Lista exclusiva de miembros del Directorio (superadmin, inspector, admin, supervisor, tesorero)
   List<Map<String, dynamic>> get _directorio => _todosUsuarios.where((u) {
         final r = u['rol']?.toString().toLowerCase();
         return r == 'admin' ||
             r == 'superadmin' ||
+            r == 'inspector' ||
             r == 'supervisor' ||
             r == 'tesorero';
       }).toList();
@@ -76,6 +79,8 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
     switch (rol.toLowerCase()) {
       case 'superadmin':
         return 'SUPERADMIN';
+      case 'inspector':
+        return 'INSPECTOR';
       case 'admin':
         return 'SEC. GENERAL';
       case 'supervisor':
@@ -95,6 +100,14 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
           'avatarIcon': const Color(0xFF7E22CE),
           'badgeBg': const Color(0xFFFAF5FF),
           'badgeText': const Color(0xFF7E22CE),
+        };
+      case 'inspector':
+        // Estilo distintivo en índigo corporativo para el rol Inspector (acceso total)
+        return {
+          'avatarBg': const Color(0xFFE0E7FF),
+          'avatarIcon': const Color(0xFF4338CA),
+          'badgeBg': const Color(0xFFEEF2FF),
+          'badgeText': const Color(0xFF4338CA),
         };
       case 'supervisor':
         return {
@@ -450,6 +463,20 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
                         onTap: () =>
                             setSheetState(() => rolSeleccionado = 'admin'),
                       ),
+                      const SizedBox(height: 10),
+
+                      // Rol Inspector: mismos permisos totales que Superadmin
+                      _buildOpcionRol(
+                        rol: 'inspector',
+                        titulo: 'Inspector (Acceso Total)',
+                        subtitulo:
+                            'Mismos permisos totales que Superadmin: control completo de módulos, GPS, usuarios y caja.',
+                        icono: Icons.admin_panel_settings_rounded,
+                        color: const Color(0xFF4338CA),
+                        seleccionado: rolSeleccionado == 'inspector',
+                        onTap: () =>
+                            setSheetState(() => rolSeleccionado = 'inspector'),
+                      ),
 
                       const SizedBox(height: 18),
 
@@ -551,6 +578,10 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
                           ),
                         ),
                       ),
+                      PasswordRequisitosCard(
+                        controller: passCtrl,
+                        soloMostrarSiTieneTexto: true,
+                      ),
 
                       const SizedBox(height: 24),
 
@@ -586,7 +617,16 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
                             }
 
                             final correo = correoCtrl.text.trim();
-                            final pass = passCtrl.text.trim();
+                            final pass = passCtrl.text;
+
+                            final errorPass = ValidadorPassword.validar(
+                              pass,
+                              obligatorio: false,
+                            );
+                            if (errorPass != null) {
+                              AppSnackBar.error(context, errorPass);
+                              return;
+                            }
 
                             try {
                               await DatabaseHelper.instance
@@ -1209,7 +1249,7 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
     return GridView.builder(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 90),
       itemCount: lista.length,
-      physics: const BouncingScrollPhysics(),
+      physics: const ClampingScrollPhysics(),
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 2,
         crossAxisSpacing: 12,

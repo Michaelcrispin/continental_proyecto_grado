@@ -2,7 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
-import '../../../domain/reglas_asistencia.dart';
+import '../../../domain/ruta_continental.dart';
 import '../../../services/asistencia_repo.dart';
 import '../../../services/database_helper.dart';
 import '../../../services/gps_service.dart';
@@ -72,21 +72,17 @@ class _MarcarLlegadaCardState extends State<MarcarLlegadaCard> {
     _subPosicion = GpsService.instance.obtenerStreamPosicion(distanceFilterM: 0).listen(
       (pos) {
         if (!mounted || _puntoAsistencia == null) return;
-        final latP = (_puntoAsistencia!['latitud'] as num?)?.toDouble() ?? -16.57568833;
-        final lonP = (_puntoAsistencia!['longitud'] as num?)?.toDouble() ?? -68.237645;
-        final radioP = (_puntoAsistencia!['radio_m'] as num?)?.toDouble() ?? 100.0;
-
-        final dist = ReglasAsistencia.calcularDistanciaMetros(
-          lat1: pos.latitude,
-          lon1: pos.longitude,
-          lat2: latP,
-          lon2: lonP,
-        );
+        final latP = (_puntoAsistencia!['latitud'] as num?)?.toDouble() ?? -16.53454833;
+        final lonP = (_puntoAsistencia!['longitud'] as num?)?.toDouble() ?? -68.19160500;
+        final pt = LatLng(pos.latitude, pos.longitude);
+        final rectA = RutaContinental.obtenerRectanguloParadaA(LatLng(latP, lonP));
+        final dist = RutaContinental.distanciaAlRectanguloMetros(pt, rectA);
+        final dentro = RutaContinental.estaEnZonaParadaA(pt, rectA);
 
         setState(() {
           _posicionActual = pos;
           _distanciaMetros = dist;
-          _dentroDeGeocerca = dist <= radioP;
+          _dentroDeGeocerca = dentro;
           _errorMensaje = null;
         });
       },
@@ -109,22 +105,18 @@ class _MarcarLlegadaCardState extends State<MarcarLlegadaCard> {
       final pos = await GpsService.instance.obtenerPosicionActual();
       if (pos == null || _puntoAsistencia == null) return;
 
-      final latP = (_puntoAsistencia!['latitud'] as num?)?.toDouble() ?? -16.57568833;
-      final lonP = (_puntoAsistencia!['longitud'] as num?)?.toDouble() ?? -68.237645;
-      final radioP = (_puntoAsistencia!['radio_m'] as num?)?.toDouble() ?? 100.0;
-
-      final dist = ReglasAsistencia.calcularDistanciaMetros(
-        lat1: pos.latitude,
-        lon1: pos.longitude,
-        lat2: latP,
-        lon2: lonP,
-      );
+      final latP = (_puntoAsistencia!['latitud'] as num?)?.toDouble() ?? -16.53454833;
+      final lonP = (_puntoAsistencia!['longitud'] as num?)?.toDouble() ?? -68.19160500;
+      final pt = LatLng(pos.latitude, pos.longitude);
+      final rectA = RutaContinental.obtenerRectanguloParadaA(LatLng(latP, lonP));
+      final dist = RutaContinental.distanciaAlRectanguloMetros(pt, rectA);
+      final dentro = RutaContinental.estaEnZonaParadaA(pt, rectA);
 
       if (mounted) {
         setState(() {
           _posicionActual = pos;
           _distanciaMetros = dist;
-          _dentroDeGeocerca = dist <= radioP;
+          _dentroDeGeocerca = dentro;
           _errorMensaje = null;
         });
       }

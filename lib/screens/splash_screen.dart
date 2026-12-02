@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../services/sesion_service.dart';
+import '../services/supabase_sync_service.dart';
 import 'home_screen.dart';
 import 'login_screen.dart';
 
@@ -28,8 +29,13 @@ class _SplashScreenState extends State<SplashScreen> {
   }
 
   Future<void> _comprobarSesion() async {
-    // Breve pausa para mostrar la identidad corporativa
-    await Future.delayed(const Duration(milliseconds: 1200));
+    // Iniciar sincronización con Supabase en paralelo con la animación de bienvenida
+    await Future.wait([
+      Future.delayed(const Duration(milliseconds: 1200)),
+      SupabaseSyncService.instance
+          .sincronizarAhora(forzarPull: true)
+          .timeout(const Duration(seconds: 4), onTimeout: () => false),
+    ]);
 
     if (!mounted) return;
 
@@ -85,26 +91,23 @@ class _SplashScreenState extends State<SplashScreen> {
                         children: [
                           const Spacer(flex: 3),
 
-                          // 1. Tarjeta con el Logo Oficial
+                          // 1. Tarjeta con el Logo Oficial Grupo Continental
                           Container(
-                            width: 220,
-                            height: 110,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 20,
-                              vertical: 12,
-                            ),
+                            width: 196,
+                            height: 196,
+                            padding: const EdgeInsets.all(14),
                             decoration: BoxDecoration(
                               color: Colors.white,
-                              borderRadius: BorderRadius.circular(20),
+                              borderRadius: BorderRadius.circular(32),
                               border: Border.all(
                                 color: _kGrisBorde,
                                 width: 1.2,
                               ),
                               boxShadow: [
                                 BoxShadow(
-                                  color: Colors.black.withOpacity(0.04),
-                                  blurRadius: 16,
-                                  offset: const Offset(0, 4),
+                                  color: Colors.black.withValues(alpha: 0.08),
+                                  blurRadius: 20,
+                                  offset: const Offset(0, 6),
                                 ),
                               ],
                             ),
@@ -115,12 +118,12 @@ class _SplashScreenState extends State<SplashScreen> {
                                 return const Icon(
                                   Icons.directions_bus_rounded,
                                   color: _kVerdeOscuro,
-                                  size: 54,
+                                  size: 64,
                                 );
                               },
                             ),
                           ),
-                          const SizedBox(height: 28),
+                          const SizedBox(height: 22),
 
                           // 2. Título Principal
                           Text(

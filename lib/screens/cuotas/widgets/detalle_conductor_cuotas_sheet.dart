@@ -115,6 +115,7 @@ class _DetalleConductorCuotasSheetState
 
     if (cobrado == true) {
       widget.onActualizado();
+      // Mantiene abierta la hoja "Detalle del Conductor" recargada para ver el recibo o registrar otro abono
       _cargarCronograma();
     }
   }
@@ -262,16 +263,23 @@ class _DetalleConductorCuotasSheetState
     final proximaIdCuota = _conductorActual['proxima_id_cuota']?.toString();
     final esCuotaUnica = _cronograma.length <= 1;
 
-    // Contadores para chips
+    // Contadores para chips: solo cuentan como "No pagó" las cuotas cuya fecha ya llegó (<= hoy)
     int pagadasCount = 0;
     int noPagadasCount = 0;
     final hoyStr = DateTime.now().toIso8601String().substring(0, 10);
+
+    bool esFechaHabilitada(Map<String, dynamic> item) {
+      final fRaw = (item['fecha_vencimiento'] ?? item['fecha'])?.toString().trim() ?? '';
+      if (fRaw.isEmpty) return true;
+      final fCorta = fRaw.length >= 10 ? fRaw.substring(0, 10) : fRaw;
+      return fCorta.compareTo(hoyStr) <= 0;
+    }
 
     for (final item in _cronograma) {
       final mFalta = (item['monto_falta'] as num?)?.toDouble() ?? 0.0;
       if (mFalta <= 0.001) {
         pagadasCount++;
-      } else {
+      } else if (esFechaHabilitada(item)) {
         noPagadasCount++;
       }
     }
@@ -281,7 +289,9 @@ class _DetalleConductorCuotasSheetState
       final mFalta = (item['monto_falta'] as num?)?.toDouble() ?? 0.0;
       final estaPagada = mFalta <= 0.001;
       if (_filtroFechas == 'pagadas') return estaPagada;
-      if (_filtroFechas == 'no_pagadas') return !estaPagada;
+      if (_filtroFechas == 'no_pagadas') {
+        return !estaPagada && esFechaHabilitada(item);
+      }
       return true;
     }).toList();
 
@@ -319,18 +329,22 @@ class _DetalleConductorCuotasSheetState
         ? DialogoInformeWhatsapp.determinarFechaSemanaActual(fechasProgramadas)
         : '';
 
-    // 3. Evaluar cuotas vencidas o de esta semana (fecha <= fechaSemanaActual)
+    // 3. Evaluar únicamente cuotas cuya fecha ya llegó (fecha <= hoyStr); las futuras quedan bloqueadas
     Map<String, dynamic>? cuotaPendienteSemanaActual;
     double deudaHastaEstaSemana = 0.0;
     int cuotasPendientesHastaEstaSemana = 0;
 
     for (final item in _cronograma) {
-      final f =
+      final fRaw =
           (item['fecha_vencimiento'] ?? item['fecha'])?.toString().trim() ?? '';
+      final fCorta = fRaw.length >= 10 ? fRaw.substring(0, 10) : fRaw;
       final mFalta = (item['monto_falta'] as num?)?.toDouble() ?? 0.0;
 
       if (esCanaston) {
-        if (f.isNotEmpty && f.compareTo(fechaSemanaActual) <= 0) {
+        // Solo se habilita cuando ya pisamos ese día exacto (fCorta <= hoyStr)
+        if (fCorta.isNotEmpty &&
+            fechaSemanaActual.isNotEmpty &&
+            fCorta.compareTo(hoyStr) <= 0) {
           if (mFalta > 0.001) {
             deudaHastaEstaSemana += mFalta;
             cuotasPendientesHastaEstaSemana++;
@@ -338,10 +352,12 @@ class _DetalleConductorCuotasSheetState
           }
         }
       } else {
-        if (mFalta > 0.001) {
-          deudaHastaEstaSemana += mFalta;
-          cuotasPendientesHastaEstaSemana++;
-          cuotaPendienteSemanaActual ??= item;
+        if (fCorta.isEmpty || fCorta.compareTo(hoyStr) <= 0) {
+          if (mFalta > 0.001) {
+            deudaHastaEstaSemana += mFalta;
+            cuotasPendientesHastaEstaSemana++;
+            cuotaPendienteSemanaActual ??= item;
+          }
         }
       }
     }
@@ -1038,8 +1054,14 @@ class _DetalleConductorCuotasSheetState
     final estaPagada = saldoItem <= 0.001;
 
     final fVencStr = item['fecha_vencimiento']?.toString();
+    final fCorta = (fVencStr != null && fVencStr.trim().length >= 10)
+        ? fVencStr.trim().substring(0, 10)
+        : fVencStr?.trim();
+    // Las cuotas con fecha mayor a hoy permanecen bloqueadas: no se muestran como deuda ni permiten adelantar cobro
+    final esFutura =
+        !estaPagada && fCorta != null && fCorta.isNotEmpty && fCorta.compareTo(hoyStr) > 0;
     final esVencida =
-        !estaPagada && fVencStr != null && fVencStr.compareTo(hoyStr) < 0;
+        !estaPagada && fCorta != null && fCorta.isNotEmpty && fCorta.compareTo(hoyStr) < 0;
     final fechaPago = item['fecha_pago']?.toString();
     final metodoPago = item['metodo_pago']?.toString() ?? 'efectivo';
     final concepto = item['concepto']?.toString() ?? 'Cuota ${idx + 1}';
@@ -1052,7 +1074,7 @@ class _DetalleConductorCuotasSheetState
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: esFutura ? const Color(0xFFF8FAFC) : Colors.white,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
               color: estaPagada
@@ -1061,40 +1083,48 @@ class _DetalleConductorCuotasSheetState
                         ? const Color(0xFFFECACA)
                         : const Color(0xFFE2E8F0)),
             ),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x041E293B),
-                blurRadius: 6,
-                offset: Offset(0, 2),
-              ),
-            ],
+            boxShadow: esFutura
+                ? const []
+                : const [
+                    BoxShadow(
+                      color: Color(0x041E293B),
+                      blurRadius: 6,
+                      offset: Offset(0, 2),
+                    ),
+                  ],
           ),
           child: Row(
             children: [
-              // Icono de estado
+              // Icono de estado (candado gris si aún no llegó su fecha)
               Container(
                 width: 36,
                 height: 36,
                 decoration: BoxDecoration(
                   color: estaPagada
                       ? const Color(0xFFECFDF5)
-                      : (esVencida
-                            ? const Color(0xFFFEF2F2)
-                            : const Color(0xFFFFFBEB)),
+                      : (esFutura
+                            ? const Color(0xFFF1F5F9)
+                            : (esVencida
+                                  ? const Color(0xFFFEF2F2)
+                                  : const Color(0xFFFFFBEB))),
                   shape: BoxShape.circle,
                 ),
                 child: Icon(
                   estaPagada
                       ? Icons.check_circle_rounded
-                      : (esVencida
-                            ? Icons.error_outline_rounded
-                            : Icons.schedule_rounded),
+                      : (esFutura
+                            ? Icons.lock_clock_rounded
+                            : (esVencida
+                                  ? Icons.error_outline_rounded
+                                  : Icons.schedule_rounded)),
                   size: 20,
                   color: estaPagada
                       ? const Color(0xFF10B981)
-                      : (esVencida
-                            ? const Color(0xFFEF4444)
-                            : const Color(0xFFF59E0B)),
+                      : (esFutura
+                            ? const Color(0xFF94A3B8)
+                            : (esVencida
+                                  ? const Color(0xFFEF4444)
+                                  : const Color(0xFFF59E0B))),
                 ),
               ),
               const SizedBox(width: 12),
@@ -1110,19 +1140,23 @@ class _DetalleConductorCuotasSheetState
                         Flexible(
                           child: Text(
                             _formatearFechaTexto(fVencStr),
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 13.5,
-                              color: Color(0xFF1E293B),
+                              color: esFutura
+                                  ? const Color(0xFF64748B)
+                                  : const Color(0xFF1E293B),
                             ),
                           ),
                         ),
                         Text(
                           formatearBs(monto),
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 13,
-                            color: _kVerdeOscuro,
+                            color: esFutura
+                                ? const Color(0xFF94A3B8)
+                                : _kVerdeOscuro,
                           ),
                         ),
                       ],
@@ -1163,6 +1197,29 @@ class _DetalleConductorCuotasSheetState
                           ),
                         ],
                       ),
+                    ] else if (esFutura) ...[
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.lock_outline_rounded,
+                            size: 12,
+                            color: Color(0xFF64748B),
+                          ),
+                          const SizedBox(width: 4),
+                          const Expanded(
+                            child: Text(
+                              'Bloqueada · Se habilita en su fecha',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: Color(0xFF64748B),
+                                fontWeight: FontWeight.w600,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
                     ] else if (esVencida) ...[
                       Row(
                         children: [
@@ -1192,7 +1249,7 @@ class _DetalleConductorCuotasSheetState
                           ),
                           const SizedBox(width: 3),
                           const Text(
-                            'Pendiente a pagar',
+                            'Habilitada hoy · Pendiente a pagar',
                             style: TextStyle(
                               fontSize: 11,
                               color: Color(0xFFD97706),
@@ -1207,7 +1264,7 @@ class _DetalleConductorCuotasSheetState
               ),
               const SizedBox(width: 8),
 
-              // Acción: Ver recibo (si pagada) o botón Cobrar (si pendiente)
+              // Acción: Ver recibo (si pagada), Bloqueada (si aún no llegó la fecha), o Cobrar (si ya pisamos su fecha)
               if (estaPagada)
                 InkWell(
                   onTap: () => _verRecibo(idPago, idCuota),
@@ -1241,6 +1298,37 @@ class _DetalleConductorCuotasSheetState
                         ),
                       ],
                     ),
+                  ),
+                )
+              else if (esFutura)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF1F5F9),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.lock_outline_rounded,
+                        size: 12,
+                        color: Color(0xFF94A3B8),
+                      ),
+                      SizedBox(width: 4),
+                      Text(
+                        'Próxima',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF94A3B8),
+                        ),
+                      ),
+                    ],
                   ),
                 )
               else if (puedeEditar)
