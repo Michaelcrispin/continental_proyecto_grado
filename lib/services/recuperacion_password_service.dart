@@ -75,8 +75,8 @@ class SolicitudPasswordItem {
 ///
 /// Flujo:
 /// 1. El usuario en el Login ingresa su CI o correo y envía la solicitud (`pendiente`).
-/// 2. Solo `superadmin`, `inspector` y `admin` reciben la notificación y ven la solicitud
-///    en Gestión de Usuarios (se excluye explícitamente a `tesorero`/Hacienda, `supervisor` y `conductor`).
+/// 2. Solo `superadmin` y `admin` (Secretario General) reciben la notificación y ven la solicitud
+///    en Solicitudes (se excluye explícitamente a `inspector`, `tesorero`/Hacienda, `supervisor` y `conductor`).
 /// 3. El administrador aprueba (`aprobada`, válida 30 min y un solo uso) o rechaza (`rechazada`).
 /// 4. En la pantalla de recuperación del usuario se habilita automáticamente el formulario
 ///    para ingresar su nueva contraseña; al guardar pasa a `completada`.
@@ -127,9 +127,9 @@ class RecuperacionPasswordService {
     return sol;
   }
 
-  /// Solo los roles que gestionan usuarios (`superadmin`, `inspector`, `admin`)
+  /// Solo los roles que gestionan usuarios (`superadmin` y `admin`/Secretario General)
   /// reciben notificaciones y pueden aprobar/rechazar solicitudes de contraseña.
-  /// Se excluye explícitamente a `tesorero` (Secretario de Hacienda), `supervisor` y `conductor`.
+  /// Se excluye explícitamente a `inspector`, `tesorero` (Secretario de Hacienda), `supervisor` y `conductor`.
   static bool puedeGestionarSolicitudes(String? rol) {
     final r = (rol ?? '').toLowerCase().trim();
     if (r == 'tesorero' || r == 'hacienda') return false;
@@ -388,7 +388,7 @@ class RecuperacionPasswordService {
     return lista;
   }
 
-  /// Aprueba una solicitud pendiente (solo `superadmin`, `inspector` o `admin`).
+  /// Aprueba una solicitud pendiente (solo `superadmin` o `admin`).
   /// Habilita al usuario para cambiar su contraseña durante 30 minutos (un solo uso).
   Future<void> aprobarSolicitud(String idBitacora) async {
     if (!puedeGestionarSolicitudes(SesionService.instance.rol)) {
@@ -448,7 +448,7 @@ class RecuperacionPasswordService {
     );
   }
 
-  /// Rechaza una solicitud pendiente (solo `superadmin`, `inspector` o `admin`).
+  /// Rechaza una solicitud pendiente (solo `superadmin` o `admin`).
   Future<void> rechazarSolicitud(String idBitacora) async {
     if (!puedeGestionarSolicitudes(SesionService.instance.rol)) {
       throw Exception(

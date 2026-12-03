@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../services/database_helper.dart';
+import '../../widgets/app_snackbar.dart';
 import '../../widgets/avatar_conductor.dart';
 import 'conductor_form_screen.dart';
 import 'widgets/detalle_header_banner.dart';
@@ -74,34 +75,16 @@ class _ConductorDetalleScreenState extends State<ConductorDetalleScreen> {
         _fueModificado = true;
       });
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: const Color(0xFF10B981),
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            content: Row(
-              children: [
-                const Icon(Icons.check_circle, color: Colors.white),
-                const SizedBox(width: 10),
-                Text(
-                  nuevaRuta.isEmpty
-                      ? 'Foto de perfil eliminada'
-                      : '¡Foto de perfil actualizada con éxito!',
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-              ],
-            ),
-          ),
+        AppSnackBar.exito(
+          context,
+          nuevaRuta.isEmpty
+              ? 'Foto de perfil eliminada'
+              : '¡Foto de perfil actualizada con éxito!',
         );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: Colors.red,
-            content: Text('Error al actualizar foto: $e'),
-          ),
-        );
+        AppSnackBar.error(context, 'Error al actualizar foto: $e');
       }
     }
   }
@@ -137,18 +120,14 @@ class _ConductorDetalleScreenState extends State<ConductorDetalleScreen> {
           _fueModificado = true;
           await _cargarDetalles();
           if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                backgroundColor: const Color(0xFF475569),
-                content: Text('Conductor "$nombre" desactivado (Inactivo).'),
-              ),
+            AppSnackBar.neutro(
+              context,
+              'Conductor "$nombre" desactivado (Inactivo).',
             );
           }
         } catch (e) {
           if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-            );
+            AppSnackBar.error(context, 'Error: $e');
           }
         }
       }
@@ -161,18 +140,14 @@ class _ConductorDetalleScreenState extends State<ConductorDetalleScreen> {
           _fueModificado = true;
           await _cargarDetalles();
           if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                backgroundColor: const Color(0xFF10B981),
-                content: Text('Conductor "$nombre" reactivado con éxito.'),
-              ),
+            AppSnackBar.exito(
+              context,
+              'Conductor "$nombre" reactivado con éxito.',
             );
           }
         } catch (e) {
           if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-            );
+            AppSnackBar.error(context, 'Error: $e');
           }
         }
       }

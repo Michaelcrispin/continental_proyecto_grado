@@ -7,6 +7,7 @@ import '../../services/notificaciones_cuotas_service.dart';
 import '../../services/sesion_service.dart';
 import '../../services/supabase_sync_service.dart';
 import '../../widgets/app_bottom_bar.dart';
+import '../../widgets/app_snackbar.dart';
 import '../../widgets/avatar_conductor.dart';
 import '../../widgets/dashboard_icon.dart';
 import '../../widgets/overlay_notificacion_whatsapp.dart';
@@ -57,9 +58,11 @@ class _CuotasScreenState extends State<CuotasScreen> {
 
   // Roles
   String get _rol => (SesionService.instance.rol ?? '').toLowerCase().trim();
-  bool get _esConductor => _rol == 'conductor';
+  // El Inspector ve el módulo de Cuotas exactamente igual que un Conductor (solo "Mis Cuotas")
+  bool get _esConductor => _rol == 'conductor' || _rol == 'inspector';
   bool get _esSupervisor => _rol == 'supervisor';
-  bool get _esHacienda => !_esConductor && !_esSupervisor;
+  bool get _esHacienda =>
+      Permisos.puedeEditar(_rol, Permisos.moduloControlEconomico);
 
   // ---------------------------------------------------------------------------
   // ESTADO PARA HACIENDA (ADMIN / SUPERADMIN / TESORERO)
@@ -106,13 +109,8 @@ class _CuotasScreenState extends State<CuotasScreen> {
         SesionService.instance.rol,
         Permisos.moduloControlEconomico,
       )) {
+        AppSnackBar.error(context, 'No tienes acceso al módulo de Cuotas.');
         Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('No tienes acceso al módulo de Cuotas.'),
-            backgroundColor: Colors.red,
-          ),
-        );
         return;
       }
     });
@@ -278,11 +276,13 @@ class _CuotasScreenState extends State<CuotasScreen> {
   // NAVEGACIÓN Y ACCIONES HACIENDA
   // ---------------------------------------------------------------------------
   Future<void> _abrirCrearCuota() async {
-    final creada = await Navigator.push<bool>(
+    await Navigator.push<bool>(
       context,
       MaterialPageRoute(builder: (_) => const SeleccionarCategoriaScreen()),
     );
-    if (creada == true) {
+    // Siempre recargar al volver (cubre Canastón, Apoyo, Reuniones y Pasanaku
+    // incluso si el usuario regresa con el botón Atrás del celular).
+    if (mounted) {
       _cargarDatos();
     }
   }
@@ -347,21 +347,14 @@ class _CuotasScreenState extends State<CuotasScreen> {
         await db.delete('pasanaco');
         await db.delete('tipo_cuota');
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Se borraron todas las cuotas correctamente.'),
-              backgroundColor: Colors.red,
-            ),
+          AppSnackBar.exito(
+            context,
+            'Se borraron todas las cuotas correctamente.',
           );
         }
       } catch (e) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Error al borrar: $e'),
-              backgroundColor: Colors.red,
-            ),
-          );
+          AppSnackBar.error(context, 'Error al borrar: $e');
         }
       } finally {
         if (mounted) _cargarDatos();
@@ -432,32 +425,28 @@ class _CuotasScreenState extends State<CuotasScreen> {
         },
       ),
       floatingActionButton: _esHacienda
-          ? FloatingActionButton.extended(
+          ? FloatingActionButton(
               onPressed: _abrirCrearCuota,
+              tooltip: 'Nueva cuota',
               backgroundColor: _kVerdeOscuro,
               foregroundColor: Colors.white,
               elevation: 4,
-              icon: const Icon(
+              shape: const CircleBorder(),
+              child: const Icon(
                 Icons.add_rounded,
-                size: 22,
+                size: 28,
                 color: Colors.white,
-              ),
-              label: const Text(
-                'Nueva cuota',
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 14.5,
-                  letterSpacing: 0.2,
-                ),
-              ),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(30),
               ),
             )
           : null,
       body: OverlayNotificacionWhatsapp(
         child: RefreshIndicator(
-          onRefresh: _cargarDatos,
+          onRefresh: () async {
+            await SupabaseSyncService.instance.sincronizarAhora(
+              forzarPull: true,
+            );
+            await _cargarDatos(silencioso: true);
+          },
           color: _kVerdeOscuro,
           child: Column(
             children: [

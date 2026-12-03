@@ -5,6 +5,7 @@ import '../core/validador_password.dart';
 import '../services/database_helper.dart';
 import '../services/sesion_service.dart';
 import '../widgets/app_background.dart';
+import '../widgets/app_snackbar.dart';
 import '../widgets/glass_card.dart';
 import '../widgets/password_requisitos_card.dart';
 
@@ -69,8 +70,8 @@ class _PanelTecnicoScreenState extends State<PanelTecnicoScreen> {
                   isExpanded: true,
                   value: rolSeleccionado,
                   items: const [
-                    // Rol Inspector con acceso total equivalente a Superadmin
-                    DropdownMenuItem(value: 'inspector', child: Text('Inspector (Acceso Total)')),
+                    // Rol Inspector: control operativo (asistencia, vueltas, sanciones y GPS)
+                    DropdownMenuItem(value: 'inspector', child: Text('Inspector (Control Operativo)')),
                     DropdownMenuItem(value: 'admin', child: Text('Administrador')),
                     DropdownMenuItem(value: 'supervisor', child: Text('Supervisor')),
                     DropdownMenuItem(value: 'tesorero', child: Text('Secretario de Hacienda')),
@@ -117,15 +118,17 @@ class _PanelTecnicoScreenState extends State<PanelTecnicoScreen> {
                 final pass = passCtrl.text;
 
                 if (nombre.isEmpty || correo.isEmpty || pass.isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Por favor completa todos los campos.')),
+                  AppSnackBar.advertencia(
+                    context,
+                    'Por favor completa todos los campos.',
                   );
                   return;
                 }
 
                 if (!correo.contains('@')) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Por favor ingresa un correo electrónico válido.')),
+                  AppSnackBar.advertencia(
+                    context,
+                    'Por favor ingresa un correo electrónico válido.',
                   );
                   return;
                 }
@@ -135,9 +138,7 @@ class _PanelTecnicoScreenState extends State<PanelTecnicoScreen> {
                   obligatorio: true,
                 );
                 if (errorPass != null) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(errorPass)),
-                  );
+                  AppSnackBar.error(context, errorPass);
                   return;
                 }
 
@@ -151,15 +152,14 @@ class _PanelTecnicoScreenState extends State<PanelTecnicoScreen> {
                   );
                   _cargarUsuarios();
                   if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Usuario $rolSeleccionado creado con éxito.')),
+                    AppSnackBar.exito(
+                      context,
+                      'Usuario $rolSeleccionado creado con éxito.',
                     );
                   }
                 } catch (e) {
                   if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Error al crear usuario: $e')),
-                    );
+                    AppSnackBar.error(context, 'Error al crear usuario: $e');
                   }
                 }
               },
@@ -178,8 +178,9 @@ class _PanelTecnicoScreenState extends State<PanelTecnicoScreen> {
 
     // Evitar que el superadmin se auto-bloquee
     if (idUsuario == SesionService.instance.idUsuario) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No puedes desactivar tu propia cuenta en sesión.')),
+      AppSnackBar.advertencia(
+        context,
+        'No puedes desactivar tu propia cuenta en sesión.',
       );
       return;
     }
@@ -191,8 +192,10 @@ class _PanelTecnicoScreenState extends State<PanelTecnicoScreen> {
   @override
   Widget build(BuildContext context) {
     final usuariosFiltrados = _usuarios.where((u) {
+      final rol = u['rol']?.toString().toLowerCase() ?? '';
+      if (rol == 'superadmin') return false;
       if (_filtroRol == 'todos') return true;
-      return (u['rol']?.toString().toLowerCase() ?? '') == _filtroRol;
+      return rol == _filtroRol;
     }).toList();
 
     return Scaffold(
@@ -223,8 +226,6 @@ class _PanelTecnicoScreenState extends State<PanelTecnicoScreen> {
                 child: Row(
                   children: [
                     _buildChipFiltro('Todos', 'todos'),
-                    const SizedBox(width: 8),
-                    _buildChipFiltro('Superadmin', 'superadmin'),
                     const SizedBox(width: 8),
                     _buildChipFiltro('Inspector', 'inspector'),
                     const SizedBox(width: 8),

@@ -53,11 +53,11 @@ class _LoginScreenState extends State<LoginScreen> {
     });
 
     try {
-      final usuarioMap =
-          await DatabaseHelper.instance.login(identificador, pass);
+      final resultado =
+          await DatabaseHelper.instance.loginDetallado(identificador, pass);
 
-      if (usuarioMap != null) {
-        await SesionService.instance.iniciarSesion(usuarioMap);
+      if (resultado.esExitoso && resultado.usuario != null) {
+        await SesionService.instance.iniciarSesion(resultado.usuario!);
 
         if (!mounted) return;
         Navigator.pushReplacement(
@@ -68,14 +68,15 @@ class _LoginScreenState extends State<LoginScreen> {
         if (!mounted) return;
         setState(() {
           _isLoading = false;
-          _errorMessage = 'Credenciales incorrectas o cuenta inactiva';
+          _errorMessage = resultado.mensaje ??
+              'Datos no encontrados. Verifica tu correo o CI.';
         });
       }
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
         _isLoading = false;
-        _errorMessage = 'Error de conexión: $e';
+        _errorMessage = 'No se pudo iniciar sesión. Intenta nuevamente.';
       });
     }
   }

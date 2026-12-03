@@ -5,6 +5,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/formato_moneda.dart';
 import '../../../services/economia_repo.dart';
+import '../../../widgets/app_snackbar.dart';
 
 /// Servicio y Modal para generar, configurar y enviar el Informe Económico
 /// directamente a WhatsApp con el mensaje pre-cargado tipo Chatbot.
@@ -629,13 +630,9 @@ class DialogoInformeWhatsapp {
         configInicial: config,
         onGuardado: () {
           if (cuota != null && conductores != null && context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text(
-                  'Configuración de Informe WhatsApp guardada correctamente.',
-                ),
-                backgroundColor: Color(0xFF059669),
-              ),
+            AppSnackBar.exito(
+              context,
+              'Configuración de Informe WhatsApp guardada correctamente.',
             );
           }
         },

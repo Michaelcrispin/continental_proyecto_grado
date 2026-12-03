@@ -25,6 +25,7 @@ import '../../services/gps_service.dart';
 import '../../services/sesion_service.dart';
 import '../../services/supabase_sync_service.dart';
 import '../../services/ubicacion_vivo_service.dart';
+import '../../widgets/app_snackbar.dart';
 import '../../widgets/ubicacion_azul.dart';
 
 // ---------- Paleta Corporativa Sindicato Continental ----------
@@ -473,9 +474,6 @@ class _GpsEnVivoScreenState extends State<GpsEnVivoScreen>
             _velocidadRealKmh = remSel.velocidadKmh;
             _rumboGrados = remSel.rumbo;
             _rumboValido = true;
-            if (remSel.vueltasHoy != null) {
-              _vueltasRemotasHoy = remSel.vueltasHoy;
-            }
             for (final pa in _paradas) {
               final poligono = pa.etiqueta == 'A'
                   ? RutaContinental.rectanguloParadaA
@@ -560,7 +558,7 @@ class _GpsEnVivoScreenState extends State<GpsEnVivoScreen>
       _velocidadRealKmh = rem?.velocidadKmh ?? 0.0;
       _rumboGrados = rem?.rumbo ?? 0.0;
       _rumboValido = rem != null;
-      _vueltasRemotasHoy = rem?.vueltasHoy;
+      _vueltasRemotasHoy = null;
       _distanciaRealM = 0.0;
       _rastroUsuario.clear();
       _seguir = true;
@@ -822,9 +820,6 @@ class _GpsEnVivoScreenState extends State<GpsEnVivoScreen>
         setState(() => _ubicacionRemota = null);
       }
       return;
-    }
-    if (rem.vueltasHoy != null) {
-      _vueltasRemotasHoy = math.max(_vueltasRemotasHoy ?? 0, rem.vueltasHoy!);
     }
 
     final cruda = LatLng(rem.lat, rem.lon);
@@ -1497,6 +1492,9 @@ class _GpsEnVivoScreenState extends State<GpsEnVivoScreen>
     required double precisionM,
   }) async {
     if (_marcandoAsistencia) return;
+    // Solo se controla asistencia los días que corresponde Ruta Teleférico
+    // (en días de Ruta Puente Bolivia no se exige ni registra asistencia).
+    if (!ReglasAsistencia.esDiaRutaTeleferico(DateTime.now())) return;
     // Solo un conductor autenticado puede autogenerar su propia asistencia por GPS;
     // nunca usar _vehiculoSeleccionado para no marcar por error al abrir el mapa como Admin/Inspector/Supervisor.
     if (!SesionService.instance.esConductor) return;
@@ -1537,25 +1535,15 @@ class _GpsEnVivoScreenState extends State<GpsEnVivoScreen>
           HapticFeedback.heavyImpact();
           await _cargarFlotaConductores();
           if (!mounted) return;
-          ScaffoldMessenger.of(context)
-            ..clearSnackBars()
-            ..showSnackBar(
-              SnackBar(
-                behavior: SnackBarBehavior.floating,
-                backgroundColor: res.esTardanza
-                    ? const Color(0xFFD97706)
-                    : _kVerdeContinental,
-                content: Text(
-                  res.esTardanza
-                      ? '¡Punto de control (${parada.nombre})! Tardanza registrada (+${res.vueltasCastigo} vueltas de castigo).'
-                      : '¡Estás en el punto de control (${parada.nombre})! Asistencia marcada: A tiempo.',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-            );
+          AppSnackBar.mostrar(
+            context,
+            mensaje: res.esTardanza
+                ? '¡Punto de control (${parada.nombre})! Tardanza registrada (+${res.vueltasCastigo} vueltas de castigo).'
+                : '¡Estás en el punto de control (${parada.nombre})! Asistencia marcada: A tiempo.',
+            tipo: res.esTardanza
+                ? AppSnackBarTipo.advertencia
+                : AppSnackBarTipo.exito,
+          );
         }
       }
     } catch (_) {
@@ -2689,13 +2677,11 @@ class _GpsEnVivoScreenState extends State<GpsEnVivoScreen>
         ? '±${precisionActiva.toStringAsFixed(0)} m'
         : 'Sin GPS';
     final int vueltasBd = v?.vueltasHoy ?? _vueltasUsuario;
-    final int vueltasVivo = _esSeguimientoRemoto
-        ? math.max(
-            _vueltasRemotasHoy ?? 0,
-            _ubicacionRemota?.vueltasHoy ?? 0,
-          )
-        : UbicacionVivoService.instance.vueltasHoyLocal;
-    final vueltasHoy = math.max(vueltasBd, vueltasVivo);
+    // En seguimiento remoto usamos el conteo real de la tabla `vueltas` filtrado por fecha de HOY
+    // (local SQLite o Supabase `obtenerVueltasHoyRemoto`), sin arrastrar contadores viejos de días anteriores.
+    final int vueltasHoy = _esSeguimientoRemoto
+        ? (_vueltasRemotasHoy ?? vueltasBd)
+        : math.max(vueltasBd, UbicacionVivoService.instance.vueltasHoyLocal);
 
     return Container(
       width: double.infinity,
@@ -2945,10 +2931,7 @@ class _GpsEnVivoScreenState extends State<GpsEnVivoScreen>
                   final v = _buscarVehiculoPorId(u.idConductor);
                   final nombre = v?.nombre ?? 'Conductor';
                   final unidad = v?.unidad ?? '-';
-                  final vueltas = math.max(
-                    v?.vueltasHoy ?? 0,
-                    u.vueltasHoy ?? 0,
-                  );
+                  final vueltas = v?.vueltasHoy ?? 0;
                   return GestureDetector(
                     onTap: () => _seleccionarConductorFlota(u.idConductor),
                     child: Container(

@@ -71,6 +71,37 @@ class EstadoGeocerca {
 class ReglasAsistencia {
   const ReglasAsistencia._();
 
+  /// Fecha base oficial de la rotación alterna de rutas del Sindicato Continental:
+  /// - Lunes 23/11/2026: Ruta Teleférico (día 0, par -> control de asistencia activo)
+  /// - Martes 24/11/2026: Ruta Puente Bolivia (día 1, impar -> sin control de asistencia)
+  /// Alterna día por medio (ej. 01/12 Teleférico, 02/12 Puente Bolivia, 03/12 Teleférico).
+  static final DateTime fechaBaseRotacionRuta = DateTime(2026, 11, 23);
+
+  /// Retorna `true` si en [fecha] corresponde trabajar en Ruta Teleférico
+  /// (única ruta con control de asistencia en los puntos de control).
+  static bool esDiaRutaTeleferico(DateTime fecha) {
+    final soloDia = DateTime(fecha.year, fecha.month, fecha.day);
+    final diffDias = soloDia.difference(fechaBaseRotacionRuta).inDays;
+    return diffDias % 2 == 0;
+  }
+
+  /// Retorna `true` si en [fecha] corresponde trabajar en Ruta Puente Bolivia
+  /// (trabajando en otra ruta, sin control de asistencia).
+  static bool esDiaRutaPuenteBolivia(DateTime fecha) =>
+      !esDiaRutaTeleferico(fecha);
+
+  /// Nombre oficial de la ruta asignada al sindicato en [fecha].
+  static String nombreRutaDelDia(DateTime fecha) =>
+      esDiaRutaTeleferico(fecha) ? 'Ruta Teleférico' : 'Ruta Puente Bolivia';
+
+  /// Próxima fecha en la que corresponde control de asistencia (Ruta Teleférico).
+  static DateTime proximoDiaRutaTeleferico(DateTime fecha) {
+    final soloDia = DateTime(fecha.year, fecha.month, fecha.day);
+    return esDiaRutaTeleferico(soloDia)
+        ? soloDia
+        : soloDia.add(const Duration(days: 1));
+  }
+
   /// Convierte una cadena "HH:mm" a minutos transcurridos desde las 00:00.
   static int minutosDesdeMedianoche(String hora) {
     final limpia = hora.replaceAll('AM', '').replaceAll('PM', '').trim();

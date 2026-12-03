@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../../services/asistencia_repo.dart';
 import '../../../services/database_helper.dart';
 import '../../../services/sesion_service.dart';
+import '../../../widgets/app_snackbar.dart';
 
 /// Diálogo para que supervisores o administradores registren asistencia manual con justificación.
 class AsistenciaManualDialog extends StatefulWidget {
@@ -77,21 +78,11 @@ class _AsistenciaManualDialogState extends State<AsistenciaManualDialog> {
     setState(() => _guardando = false);
 
     if (res.exito) {
+      AppSnackBar.exito(context, res.mensaje);
       Navigator.pop(context);
       widget.onGuardado();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(res.mensaje),
-          backgroundColor: const Color(0xFF10B981),
-        ),
-      );
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(res.mensaje),
-          backgroundColor: Colors.red,
-        ),
-      );
+      AppSnackBar.error(context, res.mensaje);
     }
   }
 

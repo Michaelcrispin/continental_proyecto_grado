@@ -1240,7 +1240,7 @@ class _DashboardCuotasScreenState extends State<DashboardCuotasScreen> {
           _tituloSeccion(
             icono: Icons.groups_rounded,
             titulo: 'Top deudores',
-            subtitulo: 'Mayor saldo pendiente',
+            subtitulo: 'Mayor saldo vencido y de hoy',
           ),
           const SizedBox(height: 10),
           if (deudores.isEmpty)
@@ -1282,7 +1282,7 @@ class _DashboardCuotasScreenState extends State<DashboardCuotasScreen> {
                             ),
                           ),
                           Text(
-                            '$cuotas cuota(s) pendiente(s)',
+                            '$cuotas cuota(s) vencida(s) o de hoy',
                             style: const TextStyle(
                               color: _kTextoSuave,
                               fontSize: 9.5,

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../core/app_colors.dart';
 import '../core/permisos.dart';
+import '../domain/reglas_asistencia.dart';
 import '../models/usuario_model.dart';
 import '../services/database_helper.dart';
 import '../services/notificaciones_cuotas_service.dart';
@@ -335,7 +336,17 @@ class _HomeScreenState extends State<HomeScreen> {
                         final Color colorAsistencia;
                         final IconData iconoAsistencia;
 
-                        if (estadoAsist == 'presente' ||
+                        final esPuenteBoliviaHoy =
+                            ReglasAsistencia.esDiaRutaPuenteBolivia(ahora);
+
+                        if (esPuenteBoliviaHoy) {
+                          // Día de Ruta Puente Bolivia -> Sin control de asistencia en Teleférico
+                          valorAsistencia = 'OTRA RUTA';
+                          subtituloAsistencia = 'Ruta Puente Bolivia';
+                          horaAsistenciaLinea = 'Sin control hoy';
+                          colorAsistencia = const Color(0xFF1D4ED8);
+                          iconoAsistencia = Icons.alt_route_rounded;
+                        } else if (estadoAsist == 'presente' ||
                             estadoAsist == 'tiempo') {
                           // Llegó a tiempo -> Cuadrado VERDE
                           valorAsistencia = 'A TIEMPO';
@@ -434,11 +445,18 @@ class _HomeScreenState extends State<HomeScreen> {
                     // Supervisor: Par de tarjetas destacadas (Asistencias + Sanciones y vueltas)
                     _buildHeroPairCards(
                       title1: 'Asistencias',
-                      value1:
-                          '${_resumen['asistencias_hoy'] ?? 0} / ${_resumen['conductores_activos'] ?? 0}',
-                      subtitle1: 'Conductores presentes',
-                      icon1: Icons.groups_rounded,
-                      color1: AppColors.success,
+                      value1: ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime.now())
+                          ? 'Otra ruta'
+                          : '${_resumen['asistencias_hoy'] ?? 0} / ${_resumen['conductores_activos'] ?? 0}',
+                      subtitle1: ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime.now())
+                          ? 'Ruta Puente Bolivia'
+                          : 'Conductores presentes',
+                      icon1: ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime.now())
+                          ? Icons.alt_route_rounded
+                          : Icons.groups_rounded,
+                      color1: ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime.now())
+                          ? const Color(0xFF1D4ED8)
+                          : AppColors.success,
                       onTap1: () {
                         Navigator.push(
                           context,
@@ -448,10 +466,22 @@ class _HomeScreenState extends State<HomeScreen> {
                         ).then((_) => _cargarDatos());
                       },
                       title2: 'Sanciones',
-                      value2: '${_resumen['sanciones_pendientes'] ?? 0}',
-                      subtitle2: 'Pendientes hoy',
-                      icon2: Icons.gavel_rounded,
-                      color2: const Color(0xFFEF4444),
+                      value2: (ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime.now()) &&
+                              ((_resumen['sanciones_pendientes'] as num?)?.toInt() ?? 0) == 0)
+                          ? 'Otra ruta'
+                          : '${_resumen['sanciones_pendientes'] ?? 0}',
+                      subtitle2: (ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime.now()) &&
+                              ((_resumen['sanciones_pendientes'] as num?)?.toInt() ?? 0) == 0)
+                          ? 'Sin control hoy'
+                          : 'Pendientes hoy',
+                      icon2: (ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime.now()) &&
+                              ((_resumen['sanciones_pendientes'] as num?)?.toInt() ?? 0) == 0)
+                          ? Icons.alt_route_rounded
+                          : Icons.gavel_rounded,
+                      color2: (ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime.now()) &&
+                              ((_resumen['sanciones_pendientes'] as num?)?.toInt() ?? 0) == 0)
+                          ? const Color(0xFF1D4ED8)
+                          : const Color(0xFFEF4444),
                       onTap2: () {
                         Navigator.push(
                           context,
@@ -481,11 +511,18 @@ class _HomeScreenState extends State<HomeScreen> {
                     // Admin / Superadmin / Hacienda: Par de tarjetas destacadas (Asistencia + Sanciones)
                     _buildHeroPairCards(
                       title1: 'Asistencia',
-                      value1:
-                          '${_resumen['asistencias_hoy'] ?? 0} / ${_resumen['conductores_activos'] ?? 0}',
-                      subtitle1: 'Conductores marcados',
-                      icon1: Icons.groups_rounded,
-                      color1: AppColors.success,
+                      value1: ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime.now())
+                          ? 'Otra ruta'
+                          : '${_resumen['asistencias_hoy'] ?? 0} / ${_resumen['conductores_activos'] ?? 0}',
+                      subtitle1: ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime.now())
+                          ? 'Ruta Puente Bolivia'
+                          : 'Conductores marcados',
+                      icon1: ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime.now())
+                          ? Icons.alt_route_rounded
+                          : Icons.groups_rounded,
+                      color1: ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime.now())
+                          ? const Color(0xFF1D4ED8)
+                          : AppColors.success,
                       onTap1: () {
                         Navigator.push(
                           context,
@@ -495,10 +532,22 @@ class _HomeScreenState extends State<HomeScreen> {
                         ).then((_) => _cargarDatos());
                       },
                       title2: 'Sanciones',
-                      value2: '${_resumen['sanciones_pendientes'] ?? 0}',
-                      subtitle2: 'Vueltas de castigo hoy',
-                      icon2: Icons.gavel_rounded,
-                      color2: const Color(0xFFEF4444),
+                      value2: (ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime.now()) &&
+                              ((_resumen['sanciones_pendientes'] as num?)?.toInt() ?? 0) == 0)
+                          ? 'Otra ruta'
+                          : '${_resumen['sanciones_pendientes'] ?? 0}',
+                      subtitle2: (ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime.now()) &&
+                              ((_resumen['sanciones_pendientes'] as num?)?.toInt() ?? 0) == 0)
+                          ? 'Sin control hoy'
+                          : 'Vueltas de castigo hoy',
+                      icon2: (ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime.now()) &&
+                              ((_resumen['sanciones_pendientes'] as num?)?.toInt() ?? 0) == 0)
+                          ? Icons.alt_route_rounded
+                          : Icons.gavel_rounded,
+                      color2: (ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime.now()) &&
+                              ((_resumen['sanciones_pendientes'] as num?)?.toInt() ?? 0) == 0)
+                          ? const Color(0xFF1D4ED8)
+                          : const Color(0xFFEF4444),
                       onTap2: () {
                         Navigator.push(
                           context,
@@ -952,7 +1001,10 @@ class _HomeScreenState extends State<HomeScreen> {
     // 1. Asistencia - Coral cálido (como en la Imagen 1)
     if (Permisos.puedeVer(rol, Permisos.moduloAsistencia)) {
       String? badgeAsist;
-      if (esConductor) {
+      final esPuenteHoy = ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime.now());
+      if (esPuenteHoy) {
+        badgeAsist = null;
+      } else if (esConductor) {
         final estA = _resumen['asistencia_estado_hoy']
             ?.toString()
             .toLowerCase()
@@ -1004,9 +1056,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
     // 4. Cuotas / Económico - Púrpura / Violeta
     if (Permisos.puedeVer(rol, Permisos.moduloControlEconomico)) {
+      final vistaMisCuotas =
+          esConductor || (rol?.toLowerCase().trim() == 'inspector');
       list.add(
         _ModuloItem(
-          titulo: esConductor ? 'Mis Cuotas' : 'Cuotas',
+          titulo: vistaMisCuotas ? 'Mis Cuotas' : 'Cuotas',
           icono: Icons.account_balance_wallet_rounded,
           destino: const CuotasScreen(),
           color: const Color(0xFF8B5CF6),

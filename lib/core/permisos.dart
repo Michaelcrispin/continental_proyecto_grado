@@ -1,14 +1,15 @@
 import 'package:flutter/material.dart';
+import '../widgets/app_snackbar.dart';
 
 /// Helper centralizado de control de acceso basado en roles (RBAC).
 ///
 /// Roles reconocidos en el sistema:
-/// - 'superadmin'
-/// - 'inspector' (mismos permisos totales que superadmin)
-/// - 'admin'
-/// - 'supervisor'
-/// - 'tesorero'
-/// - 'conductor'
+/// - 'superadmin' (oculto en Directorio, control total del sistema)
+/// - 'inspector' (control operativo: asistencia, vueltas, sanciones, GPS, conductores e informes; SIN gestionar cuotas ni Directorio)
+/// - 'admin' (Secretario General: puede designar en Directorio y administrar el sindicato)
+/// - 'supervisor' (control operativo: asistencia, vueltas, sanciones, GPS y lectura de cuotas)
+/// - 'tesorero' (Secretario de Hacienda: gestión económica completa)
+/// - 'conductor' (operación diaria de socio chofer)
 class Permisos {
   // Constantes de identificación de módulos
   static const String moduloPanelTecnico = 'panel_tecnico';
@@ -22,37 +23,41 @@ class Permisos {
   static const String moduloGps = 'gps';
   static const String moduloPerfil = 'perfil';
 
-  // Helper interno: superadmin e inspector comparten exactamente los mismos permisos totales
-  static bool _esAccesoTotal(String r) => r == 'superadmin' || r == 'inspector';
+  // Helper interno: superadmin e inspector comparten acceso operativo (conductores,
+  // informes, asistencia, vueltas, sanciones); las cuotas son solo para Hacienda/Admin/Superadmin.
+  static bool _esOperativoTotal(String r) =>
+      r == 'superadmin' || r == 'inspector';
 
   /// Determina si un [rol] tiene permiso para VISUALIZAR un [modulo].
   ///
   /// Reglas de negocio:
-  /// - superadmin / inspector: Todo, incluyendo 'panel_tecnico' y 'usuarios'.
-  /// - admin: Usuarios, conductores, sanciones, económico, asistencia, vueltas, informes, gps, perfil.
-  /// - supervisor: Asistencia, vueltas, sanciones, gps, perfil (SIN control económico y SIN conductores ni informes).
-  /// - tesorero: Gestión económica completa y vista de conductor en módulos operativos.
-  /// - conductor: Asistencia, vueltas, sanciones, cuotas (filtradas), gps, perfil (SIN conductores, informes ni panel técnico).
+  /// - superadmin: Todo, incluyendo 'panel_tecnico' y 'usuarios' (Directorio).
+  /// - admin (Secretario General): Usuarios (Directorio), conductores, sanciones, económico, asistencia, vueltas, informes, gps, perfil.
+  /// - inspector: Asistencia, vueltas, sanciones, gps, conductores, informes, perfil y cuotas solo lectura (SIN gestionar cuotas, SIN 'usuarios'/Directorio ni 'panel_tecnico').
+  /// - supervisor: Asistencia, vueltas, sanciones, cuotas (solo lectura), gps, perfil (SIN 'usuarios', conductores ni informes).
+  /// - tesorero (Secretario de Hacienda): Gestión económica completa, conductores, informes y vista de conductor en módulos operativos (SIN 'usuarios').
+  /// - conductor: Asistencia, vueltas, sanciones, cuotas (propias), gps, perfil (SIN 'usuarios', conductores, informes ni panel técnico).
   static bool puedeVer(String? rol, String modulo) {
     if (rol == null) return false;
     final r = rol.toLowerCase().trim();
 
     switch (modulo) {
       case moduloPanelTecnico:
-        return _esAccesoTotal(r);
+        return r == 'superadmin';
 
       case moduloUsuarios:
-        return _esAccesoTotal(r) || r == 'admin';
+        // Solo Superadmin y Secretario General (admin) pueden ver y gestionar el Directorio.
+        return r == 'superadmin' || r == 'admin';
 
       case moduloConductores:
-        return _esAccesoTotal(r) || r == 'admin' || r == 'tesorero';
+        return _esOperativoTotal(r) || r == 'admin' || r == 'tesorero';
 
       case moduloControlEconomico:
-        // Conductor ve sus cuotas; tesorero/admin/superadmin/inspector gestionan caja; supervisor visualiza.
-        return _esAccesoTotal(r) || r == 'admin' || r == 'conductor' || r == 'supervisor' || r == 'tesorero';
+        // Conductor ve sus cuotas; tesorero/admin/superadmin gestionan caja; supervisor e inspector solo lectura.
+        return _esOperativoTotal(r) || r == 'admin' || r == 'conductor' || r == 'supervisor' || r == 'tesorero';
 
       case moduloInformes:
-        return _esAccesoTotal(r) || r == 'admin' || r == 'tesorero';
+        return _esOperativoTotal(r) || r == 'admin' || r == 'tesorero';
 
       case moduloAsistencia:
       case moduloVueltas:
@@ -73,28 +78,32 @@ class Permisos {
 
     switch (modulo) {
       case moduloPanelTecnico:
-        return _esAccesoTotal(r);
+        return r == 'superadmin';
 
       case moduloUsuarios:
+        // Solo Superadmin y Secretario General (admin) pueden designar/editar cargos en el Directorio.
+        return r == 'superadmin' || r == 'admin';
+
       case moduloConductores:
-        return _esAccesoTotal(r) || r == 'admin';
+        return _esOperativoTotal(r) || r == 'admin';
 
       case moduloControlEconomico:
-        return _esAccesoTotal(r) || r == 'admin' || r == 'tesorero';
+        // Solo Secretario de Hacienda (tesorero), Secretario General (admin) y Superadmin gestionan cuotas/caja.
+        return r == 'superadmin' || r == 'admin' || r == 'tesorero';
 
       case moduloInformes:
-        return _esAccesoTotal(r) || r == 'admin';
+        return _esOperativoTotal(r) || r == 'admin';
 
       case moduloSanciones:
-        // Supervisor puede crear/proponer; admin, superadmin e inspector gestión completa.
-        return _esAccesoTotal(r) || r == 'admin' || r == 'supervisor';
+        // Supervisor e inspector controlan sanciones; admin y superadmin gestión completa.
+        return _esOperativoTotal(r) || r == 'admin' || r == 'supervisor';
 
       case moduloAsistencia:
       case moduloVueltas:
-        // Supervisor, admin, superadmin e inspector registran vueltas y asistencia.
+        // Supervisor, inspector, admin y superadmin registran vueltas y asistencia.
         // El conductor solo puede marcar su propia asistencia.
         if (modulo == moduloAsistencia && r == 'conductor') return true;
-        return _esAccesoTotal(r) || r == 'admin' || r == 'supervisor';
+        return _esOperativoTotal(r) || r == 'admin' || r == 'supervisor';
 
       case moduloPerfil:
         return true;
@@ -110,12 +119,9 @@ class Permisos {
     if (!puedeVer(rol, modulo)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Acceso restringido: El rol "$rol" no tiene permiso para este módulo.'),
-              backgroundColor: Colors.redAccent,
-              behavior: SnackBarBehavior.floating,
-            ),
+          AppSnackBar.error(
+            context,
+            'Acceso restringido: El rol "$rol" no tiene permiso para este módulo.',
           );
           Navigator.of(context).maybePop();
         }

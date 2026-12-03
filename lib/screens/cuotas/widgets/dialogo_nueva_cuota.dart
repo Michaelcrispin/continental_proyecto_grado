@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../services/economia_repo.dart';
 import '../../../services/sesion_service.dart';
+import '../../../widgets/app_snackbar.dart';
 
 /// Diálogo modal desacoplado para Crear o Editar una Cuota.
 /// Separa claramente: Título, Motivo descriptivo y Monto por chofer.
@@ -109,12 +110,7 @@ class _DialogoNuevaCuotaState extends State<DialogoNuevaCuota> {
   }
 
   void _mostrarSnack(String mensaje) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(mensaje),
-        backgroundColor: const Color(0xFFDC2626),
-      ),
-    );
+    AppSnackBar.error(context, mensaje);
   }
 
   @override

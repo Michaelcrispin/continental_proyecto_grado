@@ -10,8 +10,8 @@ const _kVerdeOscuro = Color(0xFF02634C);
 const _kMintBg = Color(0xFFE8F5EF);
 
 /// Pantalla exclusiva de "Solicitudes" (restablecimiento de contraseñas)
-/// accesible únicamente para `superadmin`, `inspector` y `admin`
-/// (oculta para Secretario de Hacienda/tesorero, supervisor y conductor).
+/// accesible únicamente para `superadmin` y `admin` (Secretario General)
+/// (oculta para Inspector, Secretario de Hacienda/tesorero, supervisor y conductor).
 class SolicitudesPasswordScreen extends StatefulWidget {
   const SolicitudesPasswordScreen({super.key});
 

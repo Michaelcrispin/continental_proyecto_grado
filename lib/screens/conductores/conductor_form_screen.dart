@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../core/normalizadores.dart';
 import '../../core/validador_password.dart';
 import '../../services/database_helper.dart';
+import '../../widgets/app_snackbar.dart';
 import 'widgets/dialogo_baja_conductor.dart';
 import 'widgets/form_header_banner.dart';
 import 'widgets/form_secciones_identidad.dart';
@@ -406,13 +407,7 @@ class _ConductorFormScreenState extends State<ConductorFormScreen> {
       final mensajeError = duplicados.isNotEmpty
           ? duplicados.values.first
           : 'Revisa los campos marcados en rojo antes de continuar';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(mensajeError),
-          backgroundColor: const Color(0xFFEF4444),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+      AppSnackBar.error(context, mensajeError);
       return;
     }
 
@@ -487,40 +482,18 @@ class _ConductorFormScreenState extends State<ConductorFormScreen> {
       }
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: const Color(0xFF02634C),
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-            content: Row(
-              children: [
-                const Icon(Icons.check_circle, color: Colors.white),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    _esEdicion
-                        ? '¡Conductor "$nombre" actualizado con éxito!'
-                        : '¡Conductor "$nombre" registrado en el padrón!',
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ],
-            ),
-          ),
+        AppSnackBar.exito(
+          context,
+          _esEdicion
+              ? '¡Conductor "$nombre" actualizado con éxito!'
+              : '¡Conductor "$nombre" registrado en el padrón!',
         );
         Navigator.pop(context, true);
       }
     } catch (e) {
       if (mounted) {
         setState(() => _isSaving = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error al guardar: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
+        AppSnackBar.error(context, 'Error al guardar: $e');
       }
     }
   }

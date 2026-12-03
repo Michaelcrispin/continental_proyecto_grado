@@ -11,12 +11,6 @@ void main() {
         isFalse,
       );
       expect(
-        NotificacionesCuotasService.debeRecibirNotificacionNuevaCuota(
-          'inspector',
-        ),
-        isFalse,
-      );
-      expect(
         NotificacionesCuotasService.debeRecibirNotificacionNuevaCuota('admin'),
         isFalse,
       );
@@ -46,7 +40,7 @@ void main() {
       );
     });
 
-    test('Conductor y supervisor SÍ reciben notificación de nueva cuota', () {
+    test('Conductor, supervisor e inspector SÍ reciben notificación de nueva cuota', () {
       expect(
         NotificacionesCuotasService.debeRecibirNotificacionNuevaCuota(
           'conductor',
@@ -56,6 +50,12 @@ void main() {
       expect(
         NotificacionesCuotasService.debeRecibirNotificacionNuevaCuota(
           'supervisor',
+        ),
+        isTrue,
+      );
+      expect(
+        NotificacionesCuotasService.debeRecibirNotificacionNuevaCuota(
+          'inspector',
         ),
         isTrue,
       );

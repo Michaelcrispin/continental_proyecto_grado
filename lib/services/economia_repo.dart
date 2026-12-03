@@ -1,6 +1,7 @@
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 import 'database_helper.dart';
+import 'supabase_sync_service.dart';
 
 /// Repositorio especializado para la gestión del Objetivo e) Control Económico.
 ///
@@ -51,44 +52,32 @@ class EconomiaRepo {
         COALESCE(SUM(q.monto_pagado), 0.0) AS total_pagado,
         COALESCE(SUM(q.monto - q.monto_pagado), 0.0) AS total_falta,
         (
-          SELECT COUNT(DISTINCT q2.id_conductor)
-          FROM cuota q2
-          WHERE q2.id_tipo_cuota = t.id_tipo_cuota
-            AND q2.id_conductor NOT IN (
-              SELECT q3.id_conductor
-              FROM cuota q3
-              WHERE q3.id_tipo_cuota = t.id_tipo_cuota
-                AND (q3.monto - q3.monto_pagado) > 0.001
-            )
+          COUNT(DISTINCT q.id_conductor) -
+          COUNT(DISTINCT CASE
+            WHEN (q.monto - q.monto_pagado) > 0.001 THEN q.id_conductor
+          END)
         ) AS cant_pagados,
-        (
-          SELECT COUNT(DISTINCT q4.id_conductor)
-          FROM cuota q4
-          WHERE q4.id_tipo_cuota = t.id_tipo_cuota
-            AND (q4.monto - q4.monto_pagado) > 0.001
-        ) AS cant_deben,
-        (
-          SELECT COUNT(DISTINCT q5.id_conductor)
-          FROM cuota q5
-          WHERE q5.id_tipo_cuota = t.id_tipo_cuota
-            AND LOWER(COALESCE(t.categoria, '')) IN ('canaston', 'pasanaco')
-            AND LOWER(COALESCE(q5.estado, 'pendiente')) IN ('pendiente', 'parcial')
-            AND (q5.monto - q5.monto_pagado) > 0.001
-            AND q5.fecha_vencimiento IS NOT NULL
-            AND TRIM(q5.fecha_vencimiento) != ''
-            AND SUBSTR(TRIM(q5.fecha_vencimiento), 1, 10) = ?
-        ) AS pendientes_cobro_hoy,
-        (
-          SELECT COUNT(DISTINCT q6.id_conductor)
-          FROM cuota q6
-          WHERE q6.id_tipo_cuota = t.id_tipo_cuota
-            AND LOWER(COALESCE(t.categoria, '')) IN ('canaston', 'pasanaco')
-            AND LOWER(COALESCE(q6.estado, 'pendiente')) IN ('pendiente', 'parcial')
-            AND (q6.monto - q6.monto_pagado) > 0.001
-            AND q6.fecha_vencimiento IS NOT NULL
-            AND TRIM(q6.fecha_vencimiento) != ''
-            AND SUBSTR(TRIM(q6.fecha_vencimiento), 1, 10) < ?
-        ) AS pendientes_atrasados
+        COUNT(DISTINCT CASE
+          WHEN (q.monto - q.monto_pagado) > 0.001 THEN q.id_conductor
+        END) AS cant_deben,
+        COUNT(DISTINCT CASE
+          WHEN LOWER(COALESCE(t.categoria, '')) IN ('canaston', 'pasanaco')
+            AND LOWER(COALESCE(q.estado, 'pendiente')) IN ('pendiente', 'parcial')
+            AND (q.monto - q.monto_pagado) > 0.001
+            AND q.fecha_vencimiento IS NOT NULL
+            AND TRIM(q.fecha_vencimiento) != ''
+            AND SUBSTR(TRIM(q.fecha_vencimiento), 1, 10) = ?
+          THEN q.id_conductor
+        END) AS pendientes_cobro_hoy,
+        COUNT(DISTINCT CASE
+          WHEN LOWER(COALESCE(t.categoria, '')) IN ('canaston', 'pasanaco')
+            AND LOWER(COALESCE(q.estado, 'pendiente')) IN ('pendiente', 'parcial')
+            AND (q.monto - q.monto_pagado) > 0.001
+            AND q.fecha_vencimiento IS NOT NULL
+            AND TRIM(q.fecha_vencimiento) != ''
+            AND SUBSTR(TRIM(q.fecha_vencimiento), 1, 10) < ?
+          THEN q.id_conductor
+        END) AS pendientes_atrasados
       FROM tipo_cuota t
       LEFT JOIN cuota q ON q.id_tipo_cuota = t.id_tipo_cuota
       WHERE t.activo = 1
@@ -1403,22 +1392,31 @@ class EconomiaRepo {
     );
     final recaudadoMes = (mesRes.first['total'] as num?)?.toDouble() ?? 0.0;
 
-    // 3. Pendiente total de la línea (cuotas no anuladas)
-    final pendRes = await db.rawQuery('''
+    // 3. Pendiente exigible de la línea (vencidas hasta hoy o sin fecha futura)
+    final pendRes = await db.rawQuery(
+      '''
       SELECT 
         COALESCE(SUM(monto - COALESCE(monto_pagado, 0)), 0) AS total_pendiente,
         COUNT(DISTINCT id_conductor) AS conductores_deudores
       FROM cuota 
       WHERE LOWER(estado) IN ('pendiente', 'parcial')
-        AND (monto - COALESCE(monto_pagado, 0)) > 0
-    ''');
+        AND (monto - COALESCE(monto_pagado, 0)) > 0.001
+        AND (
+          fecha_vencimiento IS NULL
+          OR TRIM(fecha_vencimiento) = ''
+          OR SUBSTR(TRIM(fecha_vencimiento), 1, 10) <= ?
+        )
+    ''',
+      [hoy],
+    );
     final pendienteTotal =
         (pendRes.first['total_pendiente'] as num?)?.toDouble() ?? 0.0;
     final conductoresDeudores =
         (pendRes.first['conductores_deudores'] as num?)?.toInt() ?? 0;
 
-    // 4. Top 5 deudores
-    final topDeudores = await db.rawQuery('''
+    // 4. Top 5 deudores (solo cuotas vencidas o que vencen hoy; excluye futuras)
+    final topDeudores = await db.rawQuery(
+      '''
       SELECT 
         c.id_conductor,
         c.nombre AS conductor_nombre,
@@ -1429,11 +1427,18 @@ class EconomiaRepo {
       FROM cuota q
       JOIN conductor c ON c.id_conductor = q.id_conductor
       WHERE LOWER(q.estado) IN ('pendiente', 'parcial')
-        AND (q.monto - COALESCE(q.monto_pagado, 0)) > 0
+        AND (q.monto - COALESCE(q.monto_pagado, 0)) > 0.001
+        AND (
+          q.fecha_vencimiento IS NULL
+          OR TRIM(q.fecha_vencimiento) = ''
+          OR SUBSTR(TRIM(q.fecha_vencimiento), 1, 10) <= ?
+        )
       GROUP BY c.id_conductor, c.nombre, c.ci, c.foto
       ORDER BY deuda_total DESC
       LIMIT 5
-    ''');
+    ''',
+      [hoy],
+    );
 
     // 5. Historial últimos 6 meses para gráfico
     final historialMeses = await db.rawQuery('''
@@ -1501,8 +1506,9 @@ class EconomiaRepo {
     );
     final recaudadoHoy = (hoyRes.first['total'] as num?)?.toDouble() ?? 0.0;
 
-    // 3. Cartera total: comprometido, cobrado, pendiente y deudores.
-    final cartera = await db.rawQuery('''
+    // 3. Cartera total: comprometido, cobrado, pendiente y deudores (exigibles hasta hoy).
+    final cartera = await db.rawQuery(
+      '''
       SELECT
         COALESCE(SUM(q.monto), 0) AS comprometido,
         COALESCE(SUM(COALESCE(q.monto_pagado, 0)), 0) AS pagado,
@@ -1513,10 +1519,17 @@ class EconomiaRepo {
         COUNT(DISTINCT CASE
           WHEN LOWER(q.estado) IN ('pendiente', 'parcial')
             AND (q.monto - COALESCE(q.monto_pagado, 0)) > 0.001
+            AND (
+              q.fecha_vencimiento IS NULL
+              OR TRIM(q.fecha_vencimiento) = ''
+              OR SUBSTR(TRIM(q.fecha_vencimiento), 1, 10) <= ?
+            )
           THEN q.id_conductor END) AS deudores
       FROM cuota q
       WHERE LOWER(q.estado) != 'anulado'
-    ''');
+    ''',
+      [hoy],
+    );
     final comprometido =
         (cartera.first['comprometido'] as num?)?.toDouble() ?? 0.0;
     final pagado = (cartera.first['pagado'] as num?)?.toDouble() ?? 0.0;
@@ -1670,8 +1683,9 @@ class EconomiaRepo {
       ORDER BY total DESC
     ''', args);
 
-    // 8. Top 5 deudores.
-    final topDeudores = await db.rawQuery('''
+    // 8. Top 5 deudores (solo cuotas vencidas o que vencen hoy; excluye cuotas futuras).
+    final topDeudores = await db.rawQuery(
+      '''
       SELECT
         c.id_conductor,
         c.nombre AS conductor_nombre,
@@ -1683,10 +1697,17 @@ class EconomiaRepo {
       JOIN conductor c ON c.id_conductor = q.id_conductor
       WHERE LOWER(q.estado) IN ('pendiente', 'parcial')
         AND (q.monto - COALESCE(q.monto_pagado, 0)) > 0.001
+        AND (
+          q.fecha_vencimiento IS NULL
+          OR TRIM(q.fecha_vencimiento) = ''
+          OR SUBSTR(TRIM(q.fecha_vencimiento), 1, 10) <= ?
+        )
       GROUP BY c.id_conductor, c.nombre, c.ci, c.foto
       ORDER BY deuda_total DESC
       LIMIT 5
-    ''');
+    ''',
+      [hoy],
+    );
 
     // 9. Últimos pagos del período.
     final ultimosPagos = await db.rawQuery('''
@@ -1792,7 +1813,7 @@ class EconomiaRepo {
     final parciales = (resumen.first['parciales'] as num?)?.toInt() ?? 0;
     final pendientes = (resumen.first['pendientes'] as num?)?.toInt() ?? 0;
 
-    // 2. Conductores al día vs. con deuda.
+    // 2. Conductores al día vs. con deuda exigible hasta hoy.
     final porConductor = await db.rawQuery(
       '''
       SELECT
@@ -1802,13 +1823,24 @@ class EconomiaRepo {
       FROM (
         SELECT
           q.id_conductor,
-          SUM(q.monto - COALESCE(q.monto_pagado, 0)) AS deuda
+          SUM(
+            CASE
+              WHEN LOWER(q.estado) IN ('pendiente', 'parcial')
+                AND (
+                  q.fecha_vencimiento IS NULL
+                  OR TRIM(q.fecha_vencimiento) = ''
+                  OR SUBSTR(TRIM(q.fecha_vencimiento), 1, 10) <= ?
+                )
+              THEN (q.monto - COALESCE(q.monto_pagado, 0))
+              ELSE 0
+            END
+          ) AS deuda
         FROM cuota q
         WHERE q.id_tipo_cuota = ? AND LOWER(q.estado) != 'anulado'
         GROUP BY q.id_conductor
       )
     ''',
-      [idTipoCuota],
+      [hoy, idTipoCuota],
     );
     final conductores =
         (porConductor.first['conductores'] as num?)?.toInt() ?? 0;
@@ -1933,7 +1965,7 @@ class EconomiaRepo {
       [idTipoCuota],
     );
 
-    // 8. Top 5 deudores de esta cuota.
+    // 8. Top 5 deudores de esta cuota (solo cuotas vencidas o que vencen hoy).
     final topDeudores = await db.rawQuery(
       '''
       SELECT
@@ -1948,11 +1980,16 @@ class EconomiaRepo {
       WHERE q.id_tipo_cuota = ?
         AND LOWER(q.estado) IN ('pendiente', 'parcial')
         AND (q.monto - COALESCE(q.monto_pagado, 0)) > 0.001
+        AND (
+          q.fecha_vencimiento IS NULL
+          OR TRIM(q.fecha_vencimiento) = ''
+          OR SUBSTR(TRIM(q.fecha_vencimiento), 1, 10) <= ?
+        )
       GROUP BY c.id_conductor, c.nombre, c.ci, c.foto
       ORDER BY deuda_total DESC
       LIMIT 5
     ''',
-      [idTipoCuota],
+      [idTipoCuota, hoy],
     );
 
     // 9. Pagos recientes de esta cuota.
@@ -2059,7 +2096,7 @@ class EconomiaRepo {
     final now = _nowIso();
     final fechaHoy = now.substring(0, 10);
 
-    return await db.transaction<Map<String, dynamic>>((txn) async {
+    final resultado = await db.transaction<Map<String, dynamic>>((txn) async {
       final reunionRes = await txn.query(
         'reunion',
         where: 'id_reunion = ?',
@@ -2148,6 +2185,8 @@ class EconomiaRepo {
         'total_multas_bs': montoMulta * faltas.length,
       };
     });
+    SupabaseSyncService.instance.notificarCambioLocal();
+    return resultado;
   }
 
   /// Lista todas las reuniones con el conteo de asistentes, faltas y el id_tipo_cuota generado si fue cerrada.
@@ -2981,7 +3020,15 @@ class EconomiaRepo {
       JOIN conductor c ON c.id_conductor = q.id_conductor
       LEFT JOIN tipo_cuota t ON t.id_tipo_cuota = q.id_tipo_cuota
       WHERE q.id_ronda = ?
-      ORDER BY c.numero_interno ASC, c.nombre ASC
+      ORDER BY
+        CASE
+          WHEN LOWER(COALESCE(q.estado, 'pendiente')) = 'pagado'
+            OR (q.monto - COALESCE(q.monto_pagado, 0)) <= 0.001
+          THEN 1
+          ELSE 0
+        END ASC,
+        c.numero_interno ASC,
+        c.nombre ASC
     ''',
       [idRonda],
     );

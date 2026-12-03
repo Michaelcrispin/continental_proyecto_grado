@@ -5,13 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('RecuperacionPasswordService - Permisos por rol', () {
-    test('Solo superadmin, inspector y admin reciben y gestionan solicitudes', () {
+    test('Solo superadmin y admin (Secretario General) reciben y gestionan solicitudes', () {
       expect(
         RecuperacionPasswordService.puedeGestionarSolicitudes('superadmin'),
-        isTrue,
-      );
-      expect(
-        RecuperacionPasswordService.puedeGestionarSolicitudes('inspector'),
         isTrue,
       );
       expect(
@@ -24,7 +20,11 @@ void main() {
       );
     });
 
-    test('Hacienda (tesorero), supervisor y conductor NO reciben solicitudes', () {
+    test('Inspector, Hacienda (tesorero), supervisor y conductor NO reciben solicitudes', () {
+      expect(
+        RecuperacionPasswordService.puedeGestionarSolicitudes('inspector'),
+        isFalse,
+      );
       expect(
         RecuperacionPasswordService.puedeGestionarSolicitudes('tesorero'),
         isFalse,

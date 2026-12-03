@@ -5,6 +5,7 @@ import '../../services/economia_repo.dart';
 import '../../services/recibo_pdf_service.dart';
 import '../../services/sesion_service.dart';
 import '../../services/supabase_sync_service.dart';
+import '../../widgets/app_snackbar.dart';
 import '../../widgets/avatar_conductor.dart';
 import '../../widgets/dashboard_icon.dart';
 import 'widgets/detalle_conductor_cuotas_sheet.dart';
@@ -288,16 +289,12 @@ class _CuotaDetalleScreenState extends State<CuotaDetalleScreen> {
           _cuotaActual['id_tipo_cuota'].toString(),
         );
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Cuota eliminada correctamente.')),
-          );
+          AppSnackBar.exito(context, 'Cuota eliminada correctamente.');
           Navigator.pop(context, true);
         }
       } catch (e) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error al eliminar cuota: $e')),
-          );
+          AppSnackBar.error(context, 'Error al eliminar cuota: $e');
         }
       }
     }
@@ -305,10 +302,9 @@ class _CuotaDetalleScreenState extends State<CuotaDetalleScreen> {
 
   void _generarInformePdf() {
     if (_conductores.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('No hay datos suficientes para generar el informe.'),
-        ),
+      AppSnackBar.advertencia(
+        context,
+        'No hay datos suficientes para generar el informe.',
       );
       return;
     }
@@ -352,10 +348,9 @@ class _CuotaDetalleScreenState extends State<CuotaDetalleScreen> {
 
   Future<void> _generarInformeWhatsapp({bool forzarVistaPrevia = false}) async {
     if (_conductores.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('No hay datos suficientes para generar el informe.'),
-        ),
+      AppSnackBar.advertencia(
+        context,
+        'No hay datos suficientes para generar el informe.',
       );
       return;
     }

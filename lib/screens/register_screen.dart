@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../core/validador_password.dart';
+import '../widgets/app_snackbar.dart';
 import '../widgets/password_requisitos_card.dart';
 import '../widgets/wave_header.dart';
 import '../services/database_helper.dart';
@@ -67,8 +68,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
       setState(() => _isLoading = false);
 
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Cuenta registrada exitosamente en la base de datos. Inicia sesión.')),
+      AppSnackBar.exito(
+        context,
+        'Cuenta registrada exitosamente en la base de datos. Inicia sesión.',
       );
 
       Navigator.pushReplacement(

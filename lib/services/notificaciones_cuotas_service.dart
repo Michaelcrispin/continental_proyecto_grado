@@ -33,18 +33,18 @@ class AvisoCuotaItem {
 /// Servicio Singleton de Notificaciones de Cuotas tipo WhatsApp (barra superior de Android + campanita).
 ///
 /// Cubre los 6 eventos solicitados (y elimina cualquier paréntesis para mantener un formato limpio):
-/// 1. Nueva cuota creada (solo para roles que no crean cuotas; excluye superadmin, inspector, admin y tesorero/Hacienda)
+/// 1. Nueva cuota creada (solo para roles que no crean cuotas; excluye superadmin, admin y tesorero/Hacienda)
 /// 2. Pago registrado / Recibo listo
 /// 3. Nueva reunión programada o multa por inasistencia
 /// 4. Pasanaku: turno del conductor o entrega confirmada
-/// 5. Pasanaku listo para entregar al 100% (para Hacienda / Admin / Inspector)
+/// 5. Pasanaku listo para entregar al 100% (para Hacienda / Admin / Superadmin)
 /// 6. Cuota habilitada hoy (solo cuando fecha_vencimiento <= hoy)
 class NotificacionesCuotasService {
   NotificacionesCuotasService._internal();
   static final NotificacionesCuotasService instance =
       NotificacionesCuotasService._internal();
 
-  /// Verdadero para roles que crean y gestionan cuotas (superadmin, inspector, admin, tesorero/Hacienda).
+  /// Verdadero para roles que crean y gestionan cuotas (superadmin, admin, tesorero/Hacienda).
   static bool esRolCreadorDeCuotas(String? rol) {
     final r = (rol ?? '').toLowerCase().trim();
     return Permisos.puedeEditar(r, Permisos.moduloControlEconomico) ||
@@ -52,7 +52,7 @@ class NotificacionesCuotasService {
   }
 
   /// Determina si el usuario con [rol] debe recibir avisos de "Nueva cuota creada".
-  /// Quienes crean cuotas (superadmin, inspector, admin y tesorero/Hacienda) no la reciben.
+  /// Quienes crean cuotas (superadmin, admin y tesorero/Hacienda) no la reciben.
   static bool debeRecibirNotificacionNuevaCuota(String? rol) {
     return !esRolCreadorDeCuotas(rol);
   }
@@ -590,8 +590,8 @@ class NotificacionesCuotasService {
 
       // =========================================================================
       // 7. SOLICITUDES DE CAMBIO DE CONTRASEÑA
-      //    Solo para Administración (superadmin, inspector, admin).
-      //    Se excluye explícitamente a tesorero/Hacienda, supervisor y conductor.
+      //    Solo para Administración (superadmin y admin/Secretario General).
+      //    Se excluye explícitamente a inspector, tesorero/Hacienda, supervisor y conductor.
       // =========================================================================
       if (RecuperacionPasswordService.puedeGestionarSolicitudes(rol)) {
         try {

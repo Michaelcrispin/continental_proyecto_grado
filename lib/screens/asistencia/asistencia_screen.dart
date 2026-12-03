@@ -17,6 +17,7 @@ import '../informes_screen.dart';
 import '../sanciones_screen.dart';
 import '../../widgets/avatar_conductor.dart';
 import '../../widgets/app_bottom_bar.dart';
+import '../../widgets/app_snackbar.dart';
 import '../cuotas/cuotas_screen.dart';
 import '../home_screen.dart';
 
@@ -206,6 +207,9 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
     required LatLng punto,
     required double precisionM,
   }) async {
+    // Solo se controla asistencia los días que corresponde Ruta Teleférico
+    // (en días de Ruta Puente Bolivia no se exige ni registra asistencia).
+    if (!ReglasAsistencia.esDiaRutaTeleferico(DateTime.now())) return;
     // Solo auto-marcar por GPS cuando la sesión activa sea del rol conductor
     if (!SesionService.instance.esConductor) return;
     final idCond = SesionService.instance.idConductor;
@@ -243,18 +247,14 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
           if (!mounted) return;
           final nombreParada =
               pObj['nombre']?.toString() ?? (esParadaA ? 'Parada A' : 'Parada B');
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              backgroundColor: res.esTardanza
-                  ? const Color(0xFFD97706)
-                  : const Color(0xFF02634C),
-              behavior: SnackBarBehavior.floating,
-              content: Text(
-                res.esTardanza
-                    ? '¡Tardanza registrada en $nombreParada! Se asignaron +${res.vueltasCastigo} vueltas de castigo.'
-                    : '¡Asistencia registrada a tiempo al pisar el rectángulo de $nombreParada!',
-              ),
-            ),
+          AppSnackBar.mostrar(
+            context,
+            mensaje: res.esTardanza
+                ? '¡Tardanza registrada en $nombreParada! Se asignaron +${res.vueltasCastigo} vueltas de castigo.'
+                : '¡Asistencia registrada a tiempo al pisar el rectángulo de $nombreParada!',
+            tipo: res.esTardanza
+                ? AppSnackBarTipo.advertencia
+                : AppSnackBarTipo.exito,
           );
         }
       }
@@ -292,17 +292,19 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                 ? idPropio
                 : '__sin_conductor__')
           : null,
-      fecha: esConductor ? null : fechaConsulta,
+      fecha: fechaConsulta,
     );
 
     final asistenciasPorConductor = <String, Map<String, dynamic>>{};
     for (final a in asistenciasBd) {
       final idC = a['id_conductor']?.toString() ?? '';
-      final f = a['fecha']?.toString() ?? '';
-      if (idC.isNotEmpty && (!esConductor || f == fechaConsulta)) {
+      if (idC.isNotEmpty) {
         asistenciasPorConductor[idC] = a;
       }
     }
+
+    final esPuenteBolivia =
+        ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada);
 
     final listaFinal = <Map<String, dynamic>>[];
     for (int i = 0; i < conductores.length; i++) {
@@ -363,53 +365,15 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
           'estado_conductor': estadoCond,
           'licencia_vencimiento': licVence,
           'fecha_vencimiento_soat': soatVence,
-          'punto': 'Sin registrar',
+          'punto': esPuenteBolivia ? 'Ruta Puente Bolivia' : 'Sin registrar',
           'fecha': fechaConsulta,
           'hora': '--:--',
           'minutos_retraso': 0,
-          'estado': 'falta',
-          'etiqueta': 'Sin marcar',
+          'estado': esPuenteBolivia ? 'otra_ruta' : 'falta',
+          'etiqueta': esPuenteBolivia ? 'Ruta Puente Bolivia' : 'Sin marcar',
           'detalle_sancion': null,
           'marco_hoy': false,
         });
-      }
-
-      // En modo conductor, agregar también sus asistencias de fechas anteriores debajo
-      if (esConductor) {
-        for (final aHist in asistenciasBd) {
-          final fHist = aHist['fecha']?.toString() ?? '';
-          if (fHist.isEmpty || fHist == fechaConsulta) continue;
-          final estadoH = aHist['estado']?.toString().toLowerCase() ?? 'presente';
-          final esTardH = estadoH == 'tardanza';
-          final esFaltaH = estadoH == 'falta';
-          final puntoH = aHist['punto_nombre']?.toString() ?? 'Punto de Control';
-          final horaH = aHist['hora_llegada']?.toString() ?? '--:--';
-          final minRetH = (aHist['minutos_retraso'] as num?)?.toInt() ?? 0;
-
-          listaFinal.add({
-            'id_conductor': idCond,
-            'unidad': nroInterno,
-            'movil': '#$nroInterno',
-            'conductor': nombreCond,
-            'ci': ciCond,
-            'telefono': telCond,
-            'placa': placaCond,
-            'foto': fotoCond,
-            'estado_conductor': estadoCond,
-            'licencia_vencimiento': licVence,
-            'fecha_vencimiento_soat': soatVence,
-            'punto': puntoH,
-            'fecha': fHist,
-            'hora': horaH,
-            'minutos_retraso': minRetH,
-            'estado': esTardH ? 'tardanza' : (esFaltaH ? 'falta' : 'tiempo'),
-            'etiqueta': esTardH ? 'Tardanza (+2 v.)' : (esFaltaH ? 'Falta' : 'A tiempo'),
-            'detalle_sancion': esTardH
-                ? 'Llegó $minRetH min tarde • Debe +2 vueltas'
-                : null,
-            'marco_hoy': true,
-          });
-        }
       }
     }
 
@@ -436,14 +400,9 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
     await AsistenciaRepo.instance.borrarDatosPruebaHoy();
     await _cargarMarcaciones();
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        backgroundColor: Color(0xFF10B981),
-        behavior: SnackBarBehavior.floating,
-        content: Text(
-          '¡Datos de prueba de hoy reiniciados! Ya puedes volver a marcar asistencia sin bloqueo.',
-        ),
-      ),
+    AppSnackBar.exito(
+      context,
+      '¡Datos de prueba de hoy reiniciados! Ya puedes volver a marcar asistencia sin bloqueo.',
     );
   }
 
@@ -790,13 +749,10 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                   onPressed: () async {
                     await Clipboard.setData(ClipboardData(text: textoReporte));
                     if (!ctx.mounted) return;
-                    ScaffoldMessenger.of(ctx).showSnackBar(
-                      const SnackBar(
-                        backgroundColor: Color(0xFF02634C),
-                        behavior: SnackBarBehavior.floating,
-                        duration: Duration(seconds: 2),
-                        content: Text('Reporte copiado al portapapeles'),
-                      ),
+                    AppSnackBar.exito(
+                      ctx,
+                      'Reporte copiado al portapapeles',
+                      duracion: const Duration(seconds: 2),
                     );
                   },
                   icon: const Icon(
@@ -909,22 +865,16 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
     if (picked != null && mounted) {
       setState(() {
         _fechaSeleccionada = picked;
+        _filtroEstado = 'todos';
       });
       await _cargarMarcaciones();
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context)
-        ..clearSnackBars()
-        ..showSnackBar(
-          SnackBar(
-            backgroundColor: const Color(0xFF02634C),
-            behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 2),
-            content: Text(
-              'Mostrando asistencias del $_fechaCortaSeleccionada',
-              style: const TextStyle(fontWeight: FontWeight.w700),
-            ),
-          ),
-        );
+      final rutaDia = ReglasAsistencia.nombreRutaDelDia(picked);
+      AppSnackBar.info(
+        context,
+        'Mostrando $_fechaCortaSeleccionada · $rutaDia',
+        duracion: const Duration(seconds: 2),
+      );
     }
   }
 
@@ -1017,7 +967,8 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
 
     final bool enTiempo = estado == 'tiempo';
     final bool esTardanza = estado == 'tardanza';
-    final bool activoEnRuta = enTiempo || esTardanza;
+    final bool esOtraRuta = estado == 'otra_ruta';
+    final bool activoEnRuta = enTiempo || esTardanza || esOtraRuta;
     // Detectamos si el usuario está viendo su propio registro (Conductor, Hacienda o su propia ficha)
     // para mostrar textos en primera persona ("Ver mi ubicación", "Mi ubicación") en vez de tercera persona.
     final bool esPropio =
@@ -1027,27 +978,37 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
             item['id_conductor']?.toString() ==
                 SesionService.instance.idConductor);
 
-    final String dondeEsta = enTiempo
-        ? 'Ruta Oficial: Cruce Villadela → Teleférico'
-        : (esTardanza
-            ? 'Tramo Retorno: Teleférico → Villadela'
-            : 'Fuera de geocerca (A ${380 + (unidadNum * 35) % 420} m de Parada A)');
+    final String dondeEsta = esOtraRuta
+        ? 'Trabajando en otra ruta • Ruta Puente Bolivia'
+        : (enTiempo
+            ? 'Ruta Oficial: Cruce Villadela → Teleférico'
+            : (esTardanza
+                ? 'Tramo Retorno: Teleférico → Villadela'
+                : 'Fuera de geocerca (A ${380 + (unidadNum * 35) % 420} m de Parada A)'));
 
-    final String queHace = enTiempo
-        ? 'En recorrido activo • Vuelta en curso (~${28 + (unidadNum % 9)} km/h)'
-        : (esTardanza
-            ? 'En ruta activa • Sanción +2 vueltas (~${30 + (unidadNum % 8)} km/h)'
-            : 'Unidad detenida (0 km/h) • Sin marcar ingreso');
+    final String queHace = esOtraRuta
+        ? 'Servicio regular en Ruta Puente Bolivia (sin control de asistencia)'
+        : (enTiempo
+            ? 'En recorrido activo • Vuelta en curso (~${28 + (unidadNum % 9)} km/h)'
+            : (esTardanza
+                ? 'En ruta activa • Sanción +2 vueltas (~${30 + (unidadNum % 8)} km/h)'
+                : 'Unidad detenida (0 km/h) • Sin marcar ingreso'));
 
-    final Color badgeColor = enTiempo
-        ? const Color(0xFF10B981)
-        : (esTardanza ? const Color(0xFFD97706) : const Color(0xFFEF4444));
-    final Color badgeBg = enTiempo
-        ? const Color(0xFFD1FAE5)
-        : (esTardanza ? const Color(0xFFFEF3C7) : const Color(0xFFFEE2E2));
-    final String badgeTexto = enTiempo
-        ? 'En recorrido'
-        : (esTardanza ? 'En ruta (+2 vueltas)' : 'Detenido');
+    final Color badgeColor = esOtraRuta
+        ? const Color(0xFF1D4ED8)
+        : (enTiempo
+            ? const Color(0xFF10B981)
+            : (esTardanza ? const Color(0xFFD97706) : const Color(0xFFEF4444)));
+    final Color badgeBg = esOtraRuta
+        ? const Color(0xFFEFF6FF)
+        : (enTiempo
+            ? const Color(0xFFD1FAE5)
+            : (esTardanza ? const Color(0xFFFEF3C7) : const Color(0xFFFEE2E2)));
+    final String badgeTexto = esOtraRuta
+        ? 'Puente Bolivia'
+        : (enTiempo
+            ? 'En recorrido'
+            : (esTardanza ? 'En ruta (+2 vueltas)' : 'Detenido'));
 
     showModalBottomSheet(
       context: context,
@@ -1201,18 +1162,24 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                   children: [
                     _filaDetalleAsistencia(
                       'Estado de asistencia:',
-                      enTiempo
-                          ? 'A tiempo (Puntual)'
-                          : (esTardanza ? 'Tardanza' : 'Sin marcar'),
+                      esOtraRuta
+                          ? 'Trabajando en Ruta Puente Bolivia'
+                          : (enTiempo
+                              ? 'A tiempo (Puntual)'
+                              : (esTardanza ? 'Tardanza' : 'Sin marcar')),
                       colorValor: badgeColor,
                     ),
                     _filaDetalleAsistencia(
                       'Hora registrada:',
-                      hora != '--:--' ? hora : 'Sin registro',
+                      esOtraRuta
+                          ? 'No aplica (sin control en Teleférico)'
+                          : (hora != '--:--' ? hora : 'Sin registro'),
                     ),
                     _filaDetalleAsistencia(
                       'Horario límite:',
-                      '07:30 AM – 08:00 AM',
+                      esOtraRuta
+                          ? 'Sin control en esta ruta'
+                          : '07:30 AM – 08:00 AM',
                     ),
                     if (esTardanza)
                       _filaDetalleAsistencia(
@@ -1318,9 +1285,9 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                   ],
                 ),
               ),
-            // Solo Admin, Superadmin y Supervisor pueden registrar/editar hora de llegada manual/demo;
-            // ni Conductor ni Secretario de Hacienda (tesorero) pueden modificar asistencias.
-            if (!SesionService.instance.usaVistaConductorOperativa) ...[
+            // Solo Admin, Superadmin y Supervisor pueden registrar/editar hora de llegada manual/demo
+            // en días donde aplica el control de asistencia (Ruta Teleférico).
+            if (!SesionService.instance.usaVistaConductorOperativa && !esOtraRuta) ...[
               const SizedBox(height: 18),
               SizedBox(
                 width: double.infinity,
@@ -1776,6 +1743,9 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
     final aTiempoCount = todas.where((m) => m['estado'] == 'tiempo').length;
     final tardanzaCount = todas.where((m) => m['estado'] == 'tardanza').length;
     final faltaCount = todas.where((m) => m['estado'] == 'falta').length;
+    final otraRutaCount = todas.where((m) => m['estado'] == 'otra_ruta').length;
+    final esPuenteBolivia =
+        ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada);
 
     return Scaffold(
       extendBody: true,
@@ -1813,6 +1783,7 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
             )
           : RefreshIndicator(
         onRefresh: () async {
+          await SupabaseSyncService.instance.sincronizarAhora();
           await _inicializarMonitoreoGps();
           await _cargarMarcaciones();
         },
@@ -1840,10 +1811,18 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                         todas.length,
                         aTiempoCount,
                         tardanzaCount,
-                        faltaCount,
+                        esPuenteBolivia ? otraRutaCount : faltaCount,
+                        esPuenteBolivia: esPuenteBolivia,
                       ),
                       const SizedBox(height: 16),
+                      if (esPuenteBolivia) ...[
+                        _buildBannerPuenteBolivia(),
+                        const SizedBox(height: 14),
+                      ],
                       _buildPuntosControlCard(),
+                      const SizedBox(height: 14),
+                    ] else if (esPuenteBolivia) ...[
+                      _buildBannerPuenteBolivia(),
                       const SizedBox(height: 14),
                     ],
 
@@ -1958,10 +1937,77 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
     );
   }
 
+  Widget _buildBannerPuenteBolivia() {
+    final proximo = ReglasAsistencia.proximoDiaRutaTeleferico(_fechaSeleccionada);
+    final proxIso =
+        '${proximo.year.toString().padLeft(4, '0')}-${proximo.month.toString().padLeft(2, '0')}-${proximo.day.toString().padLeft(2, '0')}';
+    final proxTexto = _formatearFechaConDiaLargo(proxIso);
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFEFF6FF),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFFBFDBFE), width: 1.2),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: const BoxDecoration(
+              color: Color(0xFFDBEAFE),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.alt_route_rounded,
+              color: Color(0xFF1D4ED8),
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Trabajando en Ruta Puente Bolivia',
+                  style: TextStyle(
+                    color: Color(0xFF1E3A8A),
+                    fontWeight: FontWeight.w800,
+                    fontSize: 14,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  'En esta fecha no se controla asistencia (solo aplica en Ruta Teleférico). Próximo control: $proxTexto.',
+                  style: const TextStyle(
+                    color: Color(0xFF1D4ED8),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    height: 1.3,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   // ---------------------------------------------------------------------------
   // 2. FILA DE 4 TARJETAS KPIS SUPERIORES
   // ---------------------------------------------------------------------------
-  Widget _buildKpisRow(int total, int aTiempo, int tardanzas, int sinMarcar) {
+  Widget _buildKpisRow(
+    int total,
+    int aTiempo,
+    int tardanzas,
+    int cuartoValor, {
+    bool esPuenteBolivia = false,
+  }) {
     return Row(
       children: [
         _buildKpiCard(
@@ -1992,12 +2038,16 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
         ),
         const SizedBox(width: 8),
         _buildKpiCard(
-          icon: Icons.cancel_rounded,
-          iconColor: const Color(0xFFEF4444),
-          iconBg: const Color(0xFFFEE2E2),
-          valor: '$sinMarcar',
-          label: 'Sin marcar',
-          tipo: 'falta',
+          icon: esPuenteBolivia ? Icons.alt_route_rounded : Icons.cancel_rounded,
+          iconColor: esPuenteBolivia
+              ? const Color(0xFF1D4ED8)
+              : const Color(0xFFEF4444),
+          iconBg: esPuenteBolivia
+              ? const Color(0xFFDBEAFE)
+              : const Color(0xFFFEE2E2),
+          valor: '$cuartoValor',
+          label: esPuenteBolivia ? 'Puente Bol.' : 'Sin marcar',
+          tipo: esPuenteBolivia ? 'otra_ruta' : 'falta',
         ),
       ],
     );
@@ -2490,22 +2540,32 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                   children: [
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,
-                      children: const [
-                        Icon(Icons.access_time_rounded, size: 14, color: Color(0xFF64748B)),
-                        SizedBox(width: 4),
+                      children: [
+                        Icon(
+                          ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                              ? Icons.alt_route_rounded
+                              : Icons.access_time_rounded,
+                          size: 14,
+                          color: const Color(0xFF64748B),
+                        ),
+                        const SizedBox(width: 4),
                         Text(
-                          'Inicio',
-                          style: TextStyle(color: Color(0xFF64748B), fontSize: 11),
+                          ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                              ? 'Ruta'
+                              : 'Inicio',
+                          style: const TextStyle(color: Color(0xFF64748B), fontSize: 11),
                         ),
                       ],
                     ),
                     const SizedBox(height: 4),
-                    const Text(
-                      '07:30 AM',
-                      style: TextStyle(
+                    Text(
+                      ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                          ? 'Puente Bolivia'
+                          : '07:30 AM',
+                      style: const TextStyle(
                         color: Color(0xFF0F172A),
                         fontWeight: FontWeight.bold,
-                        fontSize: 14,
+                        fontSize: 13.5,
                       ),
                     ),
                   ],
@@ -2515,9 +2575,9 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
               Expanded(
                 child: Column(
                   children: [
-                    Row(
+                    const Row(
                       mainAxisAlignment: MainAxisAlignment.center,
-                      children: const [
+                      children: [
                         Icon(Icons.alarm_on_rounded, size: 14, color: Color(0xFF64748B)),
                         SizedBox(width: 4),
                         Text(
@@ -2527,12 +2587,14 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                       ],
                     ),
                     const SizedBox(height: 4),
-                    const Text(
-                      '08:00 AM',
-                      style: TextStyle(
+                    Text(
+                      ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                          ? 'No aplica'
+                          : '08:00 AM',
+                      style: const TextStyle(
                         color: Color(0xFF0F172A),
                         fontWeight: FontWeight.bold,
-                        fontSize: 14,
+                        fontSize: 13.5,
                       ),
                     ),
                   ],
@@ -2544,10 +2606,18 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                   children: [
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,
-                      children: const [
-                        Icon(Icons.check_circle_rounded, size: 14, color: Color(0xFF10B981)),
-                        SizedBox(width: 4),
-                        Text(
+                      children: [
+                        Icon(
+                          ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                              ? Icons.route_rounded
+                              : Icons.check_circle_rounded,
+                          size: 14,
+                          color: ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                              ? const Color(0xFF1D4ED8)
+                              : const Color(0xFF10B981),
+                        ),
+                        const SizedBox(width: 4),
+                        const Text(
                           'Estado',
                           style: TextStyle(color: Color(0xFF64748B), fontSize: 11),
                         ),
@@ -2557,13 +2627,19 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFE6F4F0),
+                        color: ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                            ? const Color(0xFFEFF6FF)
+                            : const Color(0xFFE6F4F0),
                         borderRadius: BorderRadius.circular(12),
                       ),
-                      child: const Text(
-                        'En curso',
+                      child: Text(
+                        ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                            ? 'Otra ruta'
+                            : 'Teleférico',
                         style: TextStyle(
-                          color: Color(0xFF02634C),
+                          color: ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                              ? const Color(0xFF1D4ED8)
+                              : const Color(0xFF02634C),
                           fontWeight: FontWeight.bold,
                           fontSize: 11,
                         ),
@@ -2673,7 +2749,9 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                     color: Colors.white,
                     borderRadius: BorderRadius.circular(20),
                     border: Border.all(
-                      color: const Color(0xFFFECACA),
+                      color: ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                          ? const Color(0xFFBFDBFE)
+                          : const Color(0xFFFECACA),
                       width: 1.2,
                     ),
                     boxShadow: [
@@ -2689,21 +2767,30 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                       Container(
                         width: 52,
                         height: 52,
-                        decoration: const BoxDecoration(
-                          color: Color(0xFFFEF2F2),
+                        decoration: BoxDecoration(
+                          color: ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                              ? const Color(0xFFEFF6FF)
+                              : const Color(0xFFFEF2F2),
                           shape: BoxShape.circle,
                         ),
-                        child: const Icon(
-                          Icons.event_busy_rounded,
-                          color: Color(0xFFDC2626),
+                        child: Icon(
+                          ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                              ? Icons.alt_route_rounded
+                              : Icons.event_busy_rounded,
+                          color: ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                              ? const Color(0xFF1D4ED8)
+                              : const Color(0xFFDC2626),
                           size: 28,
                         ),
                       ),
                       const SizedBox(height: 12),
                       Text(
-                        _esFechaHoy
-                            ? 'No asististe hoy'
-                            : 'Sin asistencia en esta fecha',
+                        ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                            ? 'Trabajando en Ruta Puente Bolivia'
+                            : (_esFechaHoy
+                                ? 'No asististe hoy'
+                                : 'Sin asistencia en esta fecha'),
+                        textAlign: TextAlign.center,
                         style: const TextStyle(
                           color: Color(0xFF0F172A),
                           fontSize: 16,
@@ -2712,9 +2799,11 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        _esFechaHoy
-                            ? 'Aún no registraste tu llegada hoy ($_fechaCortaSeleccionada).'
-                            : 'No se registró asistencia el $_fechaCortaSeleccionada.',
+                        ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                            ? 'El $_fechaCortaSeleccionada corresponde trabajar en Ruta Puente Bolivia. No se requiere marcar asistencia en Teleférico.'
+                            : (_esFechaHoy
+                                ? 'Aún no registraste tu llegada hoy ($_fechaCortaSeleccionada).'
+                                : 'No se registró asistencia el $_fechaCortaSeleccionada.'),
                         textAlign: TextAlign.center,
                         style: const TextStyle(
                           color: Color(0xFF64748B),
@@ -2729,25 +2818,37 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                           vertical: 5,
                         ),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFFEF2F2),
+                          color: ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                              ? const Color(0xFFEFF6FF)
+                              : const Color(0xFFFEF2F2),
                           borderRadius: BorderRadius.circular(10),
                           border: Border.all(
-                            color: const Color(0xFFFECACA),
+                            color: ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                                ? const Color(0xFFBFDBFE)
+                                : const Color(0xFFFECACA),
                           ),
                         ),
-                        child: const Row(
+                        child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(
-                              Icons.cancel_rounded,
+                              ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                                  ? Icons.alt_route_rounded
+                                  : Icons.cancel_rounded,
                               size: 14,
-                              color: Color(0xFFDC2626),
+                              color: ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                                  ? const Color(0xFF1D4ED8)
+                                  : const Color(0xFFDC2626),
                             ),
-                            SizedBox(width: 5),
+                            const SizedBox(width: 5),
                             Text(
-                              'Sin marcar',
+                              ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                                  ? 'Ruta Puente Bolivia'
+                                  : 'Sin marcar',
                               style: TextStyle(
-                                color: Color(0xFFDC2626),
+                                color: ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada)
+                                    ? const Color(0xFF1D4ED8)
+                                    : const Color(0xFFDC2626),
                                 fontSize: 12,
                                 fontWeight: FontWeight.w800,
                               ),
@@ -2808,17 +2909,23 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
         ? const Color(0xFF059669)
         : (estado == 'tardanza'
             ? const Color(0xFFD97706)
-            : const Color(0xFFDC2626));
+            : (estado == 'otra_ruta'
+                ? const Color(0xFF1D4ED8)
+                : const Color(0xFFDC2626)));
     final Color bgEstado = estado == 'tiempo'
         ? const Color(0xFFECFDF5)
         : (estado == 'tardanza'
             ? const Color(0xFFFEF3C7)
-            : const Color(0xFFFEF2F2));
+            : (estado == 'otra_ruta'
+                ? const Color(0xFFEFF6FF)
+                : const Color(0xFFFEF2F2)));
     final Color bordeEstado = estado == 'tiempo'
         ? const Color(0xFFA7F3D0)
         : (estado == 'tardanza'
             ? const Color(0xFFFDE68A)
-            : const Color(0xFFFECACA));
+            : (estado == 'otra_ruta'
+                ? const Color(0xFFBFDBFE)
+                : const Color(0xFFFECACA)));
 
     return Container(
       decoration: BoxDecoration(
@@ -2983,7 +3090,9 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                                         ? Icons.check_circle_rounded
                                         : (estado == 'tardanza'
                                               ? Icons.access_time_filled_rounded
-                                              : Icons.cancel_rounded),
+                                              : (estado == 'otra_ruta'
+                                                    ? Icons.alt_route_rounded
+                                                    : Icons.cancel_rounded)),
                                     size: 15,
                                     color: colorEstado,
                                   ),
@@ -2998,7 +3107,9 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
                                                 ? (hora != '--:--'
                                                       ? 'Tardanza • $hora'
                                                       : 'Tardanza')
-                                                : 'Sin marcar'),
+                                                : (estado == 'otra_ruta'
+                                                      ? 'Ruta Puente Bolivia'
+                                                      : 'Sin marcar')),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(

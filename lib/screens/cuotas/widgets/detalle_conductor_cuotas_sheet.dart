@@ -3,6 +3,7 @@ import '../../../core/formato_moneda.dart';
 import '../../../core/permisos.dart';
 import '../../../services/economia_repo.dart';
 import '../../../services/sesion_service.dart';
+import '../../../widgets/app_snackbar.dart';
 import '../../../widgets/avatar_conductor.dart';
 import 'dialogo_cobro.dart';
 import 'dialogo_recibo_modal.dart';
@@ -130,17 +131,14 @@ class _DetalleConductorCuotasSheetState
       if (datosRecibo != null && mounted) {
         await DialogoReciboModal.mostrar(context, datosRecibo);
       } else if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('No se encontró el comprobante de este pago.'),
-          ),
+        AppSnackBar.advertencia(
+          context,
+          'No se encontró el comprobante de este pago.',
         );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Error al abrir recibo: $e')));
+        AppSnackBar.error(context, 'Error al abrir recibo: $e');
       }
     }
   }

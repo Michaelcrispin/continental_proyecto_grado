@@ -81,7 +81,8 @@ class _SplashScreenState extends State<SplashScreen> {
                 physics: const ClampingScrollPhysics(),
                 child: ConstrainedBox(
                   constraints: BoxConstraints(
-                    minHeight: size.height - padding.top - 28,
+                    minHeight: (size.height - padding.top - 28)
+                        .clamp(0.0, double.infinity),
                   ),
                   child: IntrinsicHeight(
                     child: Padding(

@@ -4,6 +4,7 @@ import '../../core/permisos.dart';
 import '../../services/economia_repo.dart';
 import '../../services/recibo_pdf_service.dart';
 import '../../services/sesion_service.dart';
+import '../../widgets/app_snackbar.dart';
 import '../../widgets/avatar_conductor.dart';
 import 'cobrar_screen.dart';
 
@@ -68,12 +69,7 @@ class _EstadoCuentaScreenState extends State<EstadoCuentaScreen>
     } catch (e) {
       if (mounted) {
         setState(() => _isLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error al cargar estado de cuenta: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
+        AppSnackBar.error(context, 'Error al cargar estado de cuenta: $e');
       }
     }
   }

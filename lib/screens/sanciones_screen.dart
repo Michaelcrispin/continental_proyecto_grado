@@ -13,6 +13,7 @@ import '../widgets/vuelta_castigo_sheet.dart';
 import 'cuotas/widgets/dialogo_informe_whatsapp.dart';
 
 import '../widgets/app_bottom_bar.dart';
+import '../widgets/app_snackbar.dart';
 import 'asistencia/asistencia_screen.dart';
 import 'cuotas/cuotas_screen.dart';
 import 'gps/ruta_oficial_screen.dart';
@@ -46,6 +47,7 @@ class SancionesScreen extends StatefulWidget {
 class _SancionesScreenState extends State<SancionesScreen> {
   List<Map<String, dynamic>> _sanciones = [];
   List<Map<String, dynamic>> _ausentes = [];
+  Map<String, dynamic>? _miAsistenciaDia;
   String _filtro = 'todas'; // 'todas' | 'pendientes' | 'cumplidas'
   // Fecha activa en Control de Sanciones: inicia siempre en HOY para que cada día
   // muestre únicamente sus propias sanciones sin mezclar días anteriores.
@@ -183,6 +185,7 @@ class _SancionesScreenState extends State<SancionesScreen> {
         if (!mounted) return;
         setState(() {
           _sanciones = [];
+          _miAsistenciaDia = null;
           _horaLimite = null;
           _cargando = false;
         });
@@ -196,6 +199,21 @@ class _SancionesScreenState extends State<SancionesScreen> {
         fecha: _fechaSeleccionadaIso,
       );
       final horario = await DatabaseHelper.instance.obtenerHorarioActivo();
+
+      // En vista conductor, consultar también su asistencia de la fecha seleccionada
+      // para mostrar si llegó puntual, tarde o no asistió cuando no haya sanciones.
+      Map<String, dynamic>? miAsistenciaDia;
+      if (esVistaConductor && idPropio != null && idPropio.isNotEmpty) {
+        try {
+          final misAsist = await DatabaseHelper.instance.asistenciasDetalle(
+            idConductor: idPropio,
+            fecha: _fechaSeleccionadaIso,
+          );
+          if (misAsist.isNotEmpty) {
+            miAsistenciaDia = misAsist.first;
+          }
+        } catch (_) {}
+      }
 
       // Calcular conductores activos que NO vinieron en la fecha seleccionada (para informe WhatsApp)
       List<Map<String, dynamic>> ausentesDia = const [];
@@ -231,6 +249,7 @@ class _SancionesScreenState extends State<SancionesScreen> {
       setState(() {
         _sanciones = lista;
         _ausentes = ausentesDia;
+        _miAsistenciaDia = miAsistenciaDia;
         _horaLimite = horario == null ? null : _formatearLimite(horario);
         _cargando = false;
         _error = null;
@@ -362,39 +381,16 @@ class _SancionesScreenState extends State<SancionesScreen> {
       if (!mounted) return;
 
       final cerrada = actualizada['estado']?.toString() == 'cumplida';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          behavior: SnackBarBehavior.floating,
-          backgroundColor: cerrada ? _kVerdeContinental : const Color(0xFF0F172A),
-          content: Row(
-            children: [
-              Icon(
-                cerrada ? Icons.verified_rounded : Icons.add_task_rounded,
-                color: Colors.white,
-                size: 20,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  cerrada
-                      ? 'Sanción cerrada: $nombre completó las $asignadas vueltas.'
-                      : 'Vuelta registrada para $nombre.',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-              ),
-            ],
-          ),
-        ),
+      AppSnackBar.mostrar(
+        context,
+        mensaje: cerrada
+            ? 'Sanción cerrada: $nombre completó las $asignadas vueltas.'
+            : 'Vuelta registrada para $nombre.',
+        tipo: cerrada ? AppSnackBarTipo.exito : AppSnackBarTipo.neutro,
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          behavior: SnackBarBehavior.floating,
-          backgroundColor: _kRojo,
-          content: Text('No se pudo registrar la vuelta: $e'),
-        ),
-      );
+      AppSnackBar.error(context, 'No se pudo registrar la vuelta: $e');
     } finally {
       if (mounted) setState(() => _registrando = false);
     }
@@ -506,23 +502,30 @@ class _SancionesScreenState extends State<SancionesScreen> {
                 children: [
                   // Selector diario de fecha (inicia en HOY; permite consultar días anteriores sin perder historial)
                   _selectorFechaDia(),
-                  // Solo directiva operativa (Superadmin, Inspector, Admin, Supervisor) ve el dashboard de KPIs
-                  if (!SesionService.instance.usaVistaConductorOperativa) ...[
+                  if (_esPuenteBolivia && _sanciones.isEmpty && !_cargando) ...[
+                    const SizedBox(height: 14),
+                    _estadoPuenteBolivia(),
                     const SizedBox(height: 12),
-                    _kpis(),
-                  ],
-                  const SizedBox(height: 12),
-                  // Acceso directo al circuito oficial de vueltas de castigo (unificado desde Vueltas)
-                  _tarjetaCircuitoCastigo(),
-                  // Solo directiva operativa (Superadmin, Admin, Supervisor) ve el informe masivo WhatsApp
-                  if (!SesionService.instance.usaVistaConductorOperativa) ...[
+                    _tarjetaCircuitoCastigo(),
+                  ] else ...[
+                    // Solo directiva operativa (Superadmin, Inspector, Admin, Supervisor) ve el dashboard de KPIs
+                    if (!SesionService.instance.usaVistaConductorOperativa) ...[
+                      const SizedBox(height: 12),
+                      _kpis(),
+                    ],
                     const SizedBox(height: 12),
-                    _botonWhatsappDirectiva(),
+                    // Acceso directo al circuito oficial de vueltas de castigo (unificado desde Vueltas)
+                    _tarjetaCircuitoCastigo(),
+                    // Solo directiva operativa (Superadmin, Admin, Supervisor) ve el informe masivo WhatsApp
+                    if (!SesionService.instance.usaVistaConductorOperativa) ...[
+                      const SizedBox(height: 12),
+                      _botonWhatsappDirectiva(),
+                    ],
+                    const SizedBox(height: 14),
+                    _filtros(),
+                    const SizedBox(height: 14),
+                    _contenido(),
                   ],
-                  const SizedBox(height: 14),
-                  _filtros(),
-                  const SizedBox(height: 14),
-                  _contenido(),
                 ],
               ),
             ),
@@ -1063,7 +1066,277 @@ class _SancionesScreenState extends State<SancionesScreen> {
     );
   }
 
+  bool get _esPuenteBolivia =>
+      ReglasAsistencia.esDiaRutaPuenteBolivia(_fechaSeleccionada);
+
+  Widget _estadoPuenteBolivia() {
+    final diaAnteriorTelef = _fechaSeleccionada.subtract(const Duration(days: 1));
+    const meses = [
+      'Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun',
+      'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic',
+    ];
+    final etiquetaAnterior =
+        '${diaAnteriorTelef.day.toString().padLeft(2, '0')} ${meses[diaAnteriorTelef.month - 1]}';
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(22, 28, 22, 26),
+      decoration: BoxDecoration(
+        color: const Color(0xFFEFF6FF),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: const Color(0xFFBFDBFE), width: 1.3),
+      ),
+      child: Column(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: const BoxDecoration(
+              color: Color(0xFFDBEAFE),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.alt_route_rounded,
+              color: Color(0xFF1D4ED8),
+              size: 34,
+            ),
+          ),
+          const SizedBox(height: 14),
+          const Text(
+            'Trabajando en Ruta Puente Bolivia',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: Color(0xFF1E3A8A),
+              fontWeight: FontWeight.w800,
+              fontSize: 15.5,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'El ${_etiquetaFechaSeleccionada()} corresponde trabajar en otra ruta (Puente Bolivia). No se controla asistencia ni se generan sanciones de Teleférico en esta fecha.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: Color(0xFF1D4ED8),
+              fontSize: 12.5,
+              height: 1.4,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 16),
+          OutlinedButton.icon(
+            onPressed: () => _cambiarDia(-1),
+            icon: const Icon(
+              Icons.arrow_back_rounded,
+              size: 16,
+              color: Color(0xFF1D4ED8),
+            ),
+            label: Text(
+              'Ver jornada Teleférico ($etiquetaAnterior)',
+              style: const TextStyle(
+                color: Color(0xFF1D4ED8),
+                fontWeight: FontWeight.w800,
+                fontSize: 12.5,
+              ),
+            ),
+            style: OutlinedButton.styleFrom(
+              backgroundColor: Colors.white,
+              side: const BorderSide(color: Color(0xFF93C5FD)),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _estadoVacioConductor() {
+    // Si el conductor sí tiene sanción ese día pero eligió un filtro sin coincidencias
+    if (_sanciones.isNotEmpty) {
+      if (_filtro == 'pendientes') {
+        return _tarjetaEstadoConductor(
+          fondo: const Color(0xFFECFDF5),
+          borde: const Color(0xFFA7F3D0),
+          fondoIcono: const Color(0xFFD1FAE5),
+          colorIcono: const Color(0xFF059669),
+          colorTitulo: const Color(0xFF065F46),
+          colorTexto: const Color(0xFF047857),
+          icono: Icons.task_alt_rounded,
+          titulo: '¡Ya cumpliste tu sanción!',
+          descripcion:
+              'Completaste todas tus vueltas de castigo correspondientes al ${_etiquetaFechaSeleccionada()}.',
+          badge: 'Sin sanciones pendientes',
+        );
+      }
+      if (_filtro == 'cumplidas') {
+        return _tarjetaEstadoConductor(
+          fondo: const Color(0xFFFFFBEB),
+          borde: const Color(0xFFFDE68A),
+          fondoIcono: const Color(0xFFFEF3C7),
+          colorIcono: const Color(0xFFD97706),
+          colorTitulo: const Color(0xFF92400E),
+          colorTexto: const Color(0xFFB45309),
+          icono: Icons.hourglass_bottom_rounded,
+          titulo: 'Tu sanción aún está pendiente',
+          descripcion:
+              'Todavía tienes vueltas de castigo pendientes por completar para el ${_etiquetaFechaSeleccionada()}.',
+          badge: 'Pendiente de cumplir',
+        );
+      }
+    }
+
+    final asist = _miAsistenciaDia;
+    final estadoAsist = asist?['estado']?.toString().trim().toLowerCase() ?? '';
+    final horaRaw = asist?['hora_llegada']?.toString().trim() ?? '';
+    final horaTexto =
+        (horaRaw.isNotEmpty && horaRaw != '--:--') ? horaRaw : '';
+    final minRetraso = (asist?['minutos_retraso'] as num?)?.toInt() ?? 0;
+
+    // 1. Llegó puntual (asistencia presente / a tiempo)
+    if (asist != null && estadoAsist != 'tardanza' && estadoAsist != 'falta') {
+      return _tarjetaEstadoConductor(
+        fondo: const Color(0xFFECFDF5),
+        borde: const Color(0xFFA7F3D0),
+        fondoIcono: const Color(0xFFD1FAE5),
+        colorIcono: const Color(0xFF059669),
+        colorTitulo: const Color(0xFF065F46),
+        colorTexto: const Color(0xFF047857),
+        icono: Icons.check_circle_rounded,
+        titulo: '¡Llegaste puntual!',
+        descripcion:
+            'El ${_etiquetaFechaSeleccionada()} marcaste tu asistencia a tiempo'
+            '${horaTexto.isNotEmpty ? ' a las $horaTexto' : ''} en Ruta Teleférico. '
+            'No tienes ninguna sanción en esta fecha.',
+        badge: horaTexto.isNotEmpty
+            ? 'A tiempo · $horaTexto · Sin sanción'
+            : 'A tiempo · Sin sanción',
+      );
+    }
+
+    // 2. Llegó con tardanza (sin sanción listada)
+    if (asist != null && estadoAsist == 'tardanza') {
+      return _tarjetaEstadoConductor(
+        fondo: const Color(0xFFFFFBEB),
+        borde: const Color(0xFFFDE68A),
+        fondoIcono: const Color(0xFFFEF3C7),
+        colorIcono: const Color(0xFFD97706),
+        colorTitulo: const Color(0xFF92400E),
+        colorTexto: const Color(0xFFB45309),
+        icono: Icons.schedule_rounded,
+        titulo: 'Llegaste con tardanza',
+        descripcion:
+            'El ${_etiquetaFechaSeleccionada()} marcaste llegada tarde'
+            '${horaTexto.isNotEmpty ? ' a las $horaTexto' : ''}'
+            '${minRetraso > 0 ? ' ($minRetraso min de retraso)' : ''}.',
+        badge: horaTexto.isNotEmpty ? 'Tardanza · $horaTexto' : 'Tardanza',
+      );
+    }
+
+    // 3. No asistió o aún no marcó asistencia
+    return _tarjetaEstadoConductor(
+      fondo: const Color(0xFFFEF2F2),
+      borde: const Color(0xFFFECACA),
+      fondoIcono: const Color(0xFFFEE2E2),
+      colorIcono: const Color(0xFFDC2626),
+      colorTitulo: const Color(0xFF991B1B),
+      colorTexto: const Color(0xFFB91C1C),
+      icono: Icons.event_busy_rounded,
+      titulo: _esHoy
+          ? 'Aún no registraste tu asistencia'
+          : 'No asististe en esta fecha',
+      descripcion: _esHoy
+          ? 'Hoy todavía no marcaste tu llegada en Parada A (Villadela). '
+              'Recuerda llegar antes de las ${_horaLimite ?? '08:00 AM'} para evitar +2 vueltas de castigo.'
+          : 'El ${_etiquetaFechaSeleccionada()} no registraste asistencia en Ruta Teleférico.',
+      badge: _esHoy ? 'Sin marcar hoy' : 'Inasistencia',
+    );
+  }
+
+  Widget _tarjetaEstadoConductor({
+    required Color fondo,
+    required Color borde,
+    required Color fondoIcono,
+    required Color colorIcono,
+    required Color colorTitulo,
+    required Color colorTexto,
+    required IconData icono,
+    required String titulo,
+    required String descripcion,
+    required String badge,
+  }) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(22, 28, 22, 26),
+      decoration: BoxDecoration(
+        color: fondo,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: borde, width: 1.3),
+      ),
+      child: Column(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: fondoIcono,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(
+              icono,
+              color: colorIcono,
+              size: 34,
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            titulo,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: colorTitulo,
+              fontWeight: FontWeight.w800,
+              fontSize: 15.5,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            descripcion,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: colorTexto,
+              fontSize: 12.5,
+              height: 1.4,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: borde),
+            ),
+            child: Text(
+              badge,
+              style: TextStyle(
+                color: colorIcono,
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _estadoVacio() {
+    if (_esPuenteBolivia) {
+      return _estadoPuenteBolivia();
+    }
+    if (SesionService.instance.usaVistaConductorOperativa) {
+      return _estadoVacioConductor();
+    }
     final mensaje = switch (_filtro) {
       'pendientes' => 'No hay sanciones pendientes de cumplir.',
       'cumplidas' => 'Todavía no se cerró ninguna sanción.',

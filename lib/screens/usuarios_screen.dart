@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
 import '../core/permisos.dart';
-import '../core/validador_password.dart';
 import '../services/database_helper.dart';
 import '../services/sesion_service.dart';
+import '../services/supabase_sync_service.dart';
 import '../widgets/app_snackbar.dart';
 import '../widgets/avatar_conductor.dart';
-import '../widgets/password_requisitos_card.dart';
 
 const _kVerdeOscuro = Color(0xFF02634C);
 const _kMintBg = Color(0xFFE6F4F0);
@@ -37,13 +36,23 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
         return;
       }
     });
+    SupabaseSyncService.instance.cambiosRemotosNotifier.addListener(
+      _onCambiosRemotos,
+    );
     _cargarDatos();
   }
 
   @override
   void dispose() {
+    SupabaseSyncService.instance.cambiosRemotosNotifier.removeListener(
+      _onCambiosRemotos,
+    );
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _onCambiosRemotos() {
+    if (mounted) _cargarDatos();
   }
 
   Future<void> _cargarDatos() async {
@@ -65,14 +74,19 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
     }
   }
 
-  // Lista exclusiva de miembros del Directorio (superadmin, inspector, admin, supervisor, tesorero)
+  /// Solo Superadmin y Secretario General (admin) pueden designar/modificar cargos del Directorio.
+  bool get _puedeGestionarDirectorio =>
+      Permisos.puedeEditar(SesionService.instance.rol, Permisos.moduloUsuarios);
+
+  // Lista exclusiva de miembros activos visibles del Directorio (superadmin oculto y relevados/inactivos fuera)
   List<Map<String, dynamic>> get _directorio => _todosUsuarios.where((u) {
         final r = u['rol']?.toString().toLowerCase();
-        return r == 'admin' ||
-            r == 'superadmin' ||
-            r == 'inspector' ||
-            r == 'supervisor' ||
-            r == 'tesorero';
+        final estado = (u['estado']?.toString() ?? 'activo').toLowerCase();
+        return estado == 'activo' &&
+            (r == 'admin' ||
+                r == 'inspector' ||
+                r == 'supervisor' ||
+                r == 'tesorero');
       }).toList();
 
   String _etiquetaRol(String rol) {
@@ -138,12 +152,22 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
   // MODAL: DESIGNAR CONDUCTOR EXISTENTE AL DIRECTORIO
   // ===========================================================================
   void _mostrarModalDesignarConductor({Map<String, dynamic>? usuarioExistente}) {
+    if (!_puedeGestionarDirectorio) {
+      AppSnackBar.error(
+        context,
+        'Solo el Superadmin y el Secretario General pueden designar cargos en el Directorio.',
+      );
+      return;
+    }
+
     final esEdicion = usuarioExistente != null;
     final idUsuario = usuarioExistente?['id_usuario']?.toString();
 
     // Si es edición, preseleccionamos el rol actual
     String rolSeleccionado = usuarioExistente?['rol']?.toString() ?? 'tesorero';
-    if (rolSeleccionado == 'conductor') rolSeleccionado = 'tesorero';
+    if (rolSeleccionado == 'conductor' || rolSeleccionado == 'superadmin') {
+      rolSeleccionado = 'tesorero';
+    }
 
     // Conductor seleccionado (en modo nuevo o al editar)
     Map<String, dynamic>? conductorSeleccionado;
@@ -157,12 +181,6 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
       );
     }
 
-    final correoCtrl = TextEditingController(
-      text: usuarioExistente?['gmail']?.toString() ?? '',
-    );
-    final passCtrl = TextEditingController();
-    bool obscurePass = true;
-
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -170,7 +188,7 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
           return Container(
-            height: MediaQuery.of(context).size.height * 0.88,
+            height: MediaQuery.of(context).size.height * 0.80,
             decoration: const BoxDecoration(
               color: Colors.white,
               borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
@@ -268,11 +286,6 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
                             if (elegido != null) {
                               setSheetState(() {
                                 conductorSeleccionado = elegido;
-                                if (correoCtrl.text.isEmpty &&
-                                    elegido['gmail'] != null) {
-                                  correoCtrl.text =
-                                      elegido['gmail'].toString();
-                                }
                               });
                             }
                           },
@@ -465,122 +478,17 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
                       ),
                       const SizedBox(height: 10),
 
-                      // Rol Inspector: mismos permisos totales que Superadmin
+                      // Rol Inspector: control operativo (asistencias, vueltas, sanciones y GPS; sin cuotas ni Directorio)
                       _buildOpcionRol(
                         rol: 'inspector',
-                        titulo: 'Inspector (Acceso Total)',
+                        titulo: 'Inspector (Control Operativo)',
                         subtitulo:
-                            'Mismos permisos totales que Superadmin: control completo de módulos, GPS, usuarios y caja.',
+                            'Control de asistencias, vueltas, sanciones y GPS (sin gestión de cuotas ni Directorio).',
                         icono: Icons.admin_panel_settings_rounded,
                         color: const Color(0xFF4338CA),
                         seleccionado: rolSeleccionado == 'inspector',
                         onTap: () =>
                             setSheetState(() => rolSeleccionado = 'inspector'),
-                      ),
-
-                      const SizedBox(height: 18),
-
-                      // PASO 3: CREDENCIALES DE ACCESO
-                      Row(
-                        children: [
-                          const Text(
-                            '3. Credenciales de Acceso ',
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.bold,
-                              color: _kVerdeOscuro,
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFF1F5F9),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: const Text(
-                              'Opcional',
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.bold,
-                                color: Color(0xFF64748B),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        conductorSeleccionado == null
-                            ? 'El conductor ya está vinculado. Podrá ingresar con su CI y su contraseña de siempre.'
-                            : '✓ ${conductorSeleccionado!['nombre']} ya puede ingresar con su CI (${conductorSeleccionado!['ci'] ?? 'S/CI'}). Solo llena esto si quieres cambiarle la contraseña o registrarle un correo.',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Color(0xFF64748B),
-                          height: 1.3,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-
-                      TextField(
-                        controller: correoCtrl,
-                        keyboardType: TextInputType.emailAddress,
-                        decoration: InputDecoration(
-                          labelText: 'Correo electrónico (opcional)',
-                          hintText: 'ej. directiva@continental.com',
-                          prefixIcon: const Icon(Icons.email_outlined,
-                              size: 20, color: _kVerdeOscuro),
-                          filled: true,
-                          fillColor: const Color(0xFFF8FAFC),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide:
-                                const BorderSide(color: Color(0xFFE2E8F0)),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide:
-                                const BorderSide(color: Color(0xFFE2E8F0)),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-
-                      TextField(
-                        controller: passCtrl,
-                        obscureText: obscurePass,
-                        decoration: InputDecoration(
-                          labelText: 'Nueva contraseña (opcional)',
-                          hintText: 'Dejar en blanco para conservar su contraseña actual',
-                          prefixIcon: const Icon(Icons.lock_outline,
-                              size: 20, color: _kVerdeOscuro),
-                          suffixIcon: IconButton(
-                            icon: Icon(
-                              obscurePass
-                                  ? Icons.visibility_outlined
-                                  : Icons.visibility_off_outlined,
-                              color: const Color(0xFF64748B),
-                            ),
-                            onPressed: () => setSheetState(
-                                () => obscurePass = !obscurePass),
-                          ),
-                          filled: true,
-                          fillColor: const Color(0xFFF8FAFC),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide:
-                                const BorderSide(color: Color(0xFFE2E8F0)),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide:
-                                const BorderSide(color: Color(0xFFE2E8F0)),
-                          ),
-                        ),
-                      ),
-                      PasswordRequisitosCard(
-                        controller: passCtrl,
-                        soloMostrarSiTieneTexto: true,
                       ),
 
                       const SizedBox(height: 24),
@@ -616,25 +524,11 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
                               return;
                             }
 
-                            final correo = correoCtrl.text.trim();
-                            final pass = passCtrl.text;
-
-                            final errorPass = ValidadorPassword.validar(
-                              pass,
-                              obligatorio: false,
-                            );
-                            if (errorPass != null) {
-                              AppSnackBar.error(context, errorPass);
-                              return;
-                            }
-
                             try {
                               await DatabaseHelper.instance
                                   .designarConductorDirectorio(
                                 idUsuario: idUsuarioFinal,
                                 nuevoRol: rolSeleccionado,
-                                gmail: correo.isNotEmpty ? correo : null,
-                                password: pass.isNotEmpty ? pass : null,
                               );
 
                               if (ctx.mounted) Navigator.pop(ctx);
@@ -838,9 +732,19 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
   // RELEVAR DE DIRECTORIO (CONSERVA ÍNTEGRO AL CONDUCTOR)
   // ===========================================================================
   void _confirmarRelevo(Map<String, dynamic> usuario) {
+    if (!_puedeGestionarDirectorio) {
+      AppSnackBar.error(
+        context,
+        'Solo el Superadmin y el Secretario General pueden relevar cargos del Directorio.',
+      );
+      return;
+    }
+
     final idUsuario = usuario['id_usuario']?.toString();
     final nombre = usuario['nombre'] ?? 'este miembro';
     final rolActual = usuario['rol']?.toString() ?? 'admin';
+    final tieneFichaConductor = usuario['id_conductor'] != null &&
+        usuario['id_conductor'].toString().trim().isNotEmpty;
 
     if (idUsuario == null) return;
 
@@ -877,10 +781,14 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
           ],
         ),
         content: Text(
-          '¿Deseas relevar a "$nombre" de su cargo directivo (${_etiquetaRol(rolActual)})?\n\n'
-          'Su cuenta volverá a tener el rol de Conductor de base. '
-          'Todos sus datos de vehículo, asistencias, pagos e historial permanecerán 100% intactos.',
-          style: const TextStyle(fontSize: 13.5, color: Color(0xFF334155), height: 1.4),
+          tieneFichaConductor
+              ? '¿Deseas relevar a "$nombre" de su cargo directivo (${_etiquetaRol(rolActual)})?\n\n'
+                  'Saldrá del Directorio y volverá a tener el rol de Conductor de base. '
+                  'Todos sus datos de vehículo, asistencias, pagos e historial permanecerán 100% intactos.'
+              : '¿Deseas retirar a "$nombre" (${_etiquetaRol(rolActual)}) del Directorio?\n\n'
+                  'Esta cuenta administrativa será deshabilitada y dejará de aparecer en el Directorio.',
+          style: const TextStyle(
+              fontSize: 13.5, color: Color(0xFF334155), height: 1.4),
         ),
         actions: [
           TextButton(
@@ -900,12 +808,12 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
               try {
                 final eraConductor = await DatabaseHelper.instance
                     .relevarDeDirectorio(idUsuario);
-                _cargarDatos();
+                await _cargarDatos();
                 if (mounted) {
                   AppSnackBar.exito(
                     context,
                     eraConductor
-                        ? 'Se relevó a "$nombre". Continúa como conductor activo en la flota.'
+                        ? 'Se relevó a "$nombre". Salió del Directorio y continúa como conductor.'
                         : 'Miembro "$nombre" retirado del Directorio.',
                   );
                 }
@@ -917,7 +825,8 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
             },
             child: const Text(
               'Relevar del Directorio',
-              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+              style:
+                  TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
             ),
           ),
         ],
@@ -1147,7 +1056,7 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
                           ),
                           const SizedBox(height: 2),
                           const Text(
-                            'Mesa directiva y supervisores del sindicato',
+                            'Mesa directiva e inspectores del sindicato',
                             style: TextStyle(
                               color: Colors.white70,
                               fontSize: 12.5,
@@ -1219,17 +1128,19 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: _kVerdeOscuro,
-        foregroundColor: Colors.white,
-        elevation: 4,
-        icon: const Icon(Icons.person_add_alt_1_rounded),
-        label: const Text(
-          'Designar Conductor',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        onPressed: () => _mostrarModalDesignarConductor(),
-      ),
+      floatingActionButton: _puedeGestionarDirectorio
+          ? FloatingActionButton.extended(
+              backgroundColor: _kVerdeOscuro,
+              foregroundColor: Colors.white,
+              elevation: 4,
+              icon: const Icon(Icons.person_add_alt_1_rounded),
+              label: const Text(
+                'Designar Conductor',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              onPressed: () => _mostrarModalDesignarConductor(),
+            )
+          : null,
     );
   }
 
@@ -1403,50 +1314,52 @@ class _UsuariosScreenState extends State<UsuariosScreen> {
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
                   // Ver información (ojito)
-                  InkWell(
-                    onTap: () => _mostrarFichaDetalle(d),
+                  Material(
+                    color: const Color(0xFFF1F5F9),
                     borderRadius: BorderRadius.circular(8),
-                    child: Container(
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF1F5F9),
-                        borderRadius: BorderRadius.circular(8),
+                    child: InkWell(
+                      onTap: () => _mostrarFichaDetalle(d),
+                      borderRadius: BorderRadius.circular(8),
+                      child: const Padding(
+                        padding: EdgeInsets.all(7),
+                        child: Icon(Icons.visibility_outlined,
+                            size: 16, color: Color(0xFF475569)),
                       ),
-                      child: const Icon(Icons.visibility_outlined,
-                          size: 15, color: Color(0xFF475569)),
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  // Editar cargo
-                  InkWell(
-                    onTap: () =>
-                        _mostrarModalDesignarConductor(usuarioExistente: d),
-                    borderRadius: BorderRadius.circular(8),
-                    child: Container(
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(
-                        color: _kMintBg,
+                  if (_puedeGestionarDirectorio) ...[
+                    const SizedBox(width: 6),
+                    // Editar cargo
+                    Material(
+                      color: _kMintBg,
+                      borderRadius: BorderRadius.circular(8),
+                      child: InkWell(
+                        onTap: () =>
+                            _mostrarModalDesignarConductor(usuarioExistente: d),
                         borderRadius: BorderRadius.circular(8),
+                        child: const Padding(
+                          padding: EdgeInsets.all(7),
+                          child: Icon(Icons.edit_rounded,
+                              size: 16, color: _kVerdeOscuro),
+                        ),
                       ),
-                      child: const Icon(Icons.edit_rounded,
-                          size: 15, color: _kVerdeOscuro),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  // Relevar del Directorio
-                  InkWell(
-                    onTap: () => _confirmarRelevo(d),
-                    borderRadius: BorderRadius.circular(8),
-                    child: Container(
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFEF2F2),
+                    const SizedBox(width: 6),
+                    // Relevar del Directorio
+                    Material(
+                      color: const Color(0xFFFEF2F2),
+                      borderRadius: BorderRadius.circular(8),
+                      child: InkWell(
+                        onTap: () => _confirmarRelevo(d),
                         borderRadius: BorderRadius.circular(8),
+                        child: const Padding(
+                          padding: EdgeInsets.all(7),
+                          child: Icon(Icons.sync_alt_rounded,
+                              size: 16, color: Color(0xFFEF4444)),
+                        ),
                       ),
-                      child: const Icon(Icons.sync_alt_rounded,
-                          size: 15, color: Color(0xFFEF4444)),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ],

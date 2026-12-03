@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -8,6 +9,29 @@ import '../core/normalizadores.dart';
 import '../domain/reglas_asistencia.dart';
 import 'seed_data.dart';
 import 'supabase_sync_service.dart';
+
+/// Posibles resultados de un intento de inicio de sesión.
+enum EstadoLogin {
+  exitoso,
+  noEncontrado,
+  passwordIncorrecto,
+  inactivo,
+}
+
+/// Resultado estructurado del login para mostrar mensajes claros al usuario.
+class ResultadoLogin {
+  final EstadoLogin estado;
+  final Map<String, dynamic>? usuario;
+  final String? mensaje;
+
+  const ResultadoLogin({
+    required this.estado,
+    this.usuario,
+    this.mensaje,
+  });
+
+  bool get esExitoso => estado == EstadoLogin.exitoso && usuario != null;
+}
 
 /// Base de datos local (SQLite) del sistema Continental Trufi.
 ///
@@ -78,9 +102,6 @@ class DatabaseHelper {
         try {
           await _sincronizarHorariosSancionesEnTxn(db);
         } catch (_) {}
-        try {
-          await _reordenarConductoresEnTxn(db);
-        } catch (_) {}
         // Borrar definitivamente marca, modelo, color y capacidad de los vehiculos en la BD
         try {
           await db.execute(
@@ -149,38 +170,10 @@ class DatabaseHelper {
             }
           }
         } catch (_) {}
-        // Eliminar conductores que estaban en la semilla de 20 (dejando únicamente 10 conductores iniciales)
+        // Migración única: reemplazar padrón anterior por los 69 conductores oficiales
+        // del Sindicato Continental 101-127, conservando a Javier Crispin (N° 42) y completando sus datos.
         try {
-          const cisRemovidos = [
-            '6475839', '7586940', '8697051', '5908162', '9123456',
-            '6234567', '7345678', '8456789', '5567890', '9678901'
-          ];
-          for (final ci in cisRemovidos) {
-            final c = await db.query('conductor', where: 'ci = ?', whereArgs: [ci]);
-            if (c.isNotEmpty) {
-              final idCond = c.first['id_conductor']?.toString();
-              final idUsu = c.first['id_usuario']?.toString();
-              if (idCond != null) {
-                await db.delete('asistencia', where: 'id_conductor = ?', whereArgs: [idCond]);
-                await db.delete('vueltas', where: 'id_conductor = ?', whereArgs: [idCond]);
-                await db.delete('sancion', where: 'id_conductor = ?', whereArgs: [idCond]);
-                await db.delete('cuota', where: 'id_conductor = ?', whereArgs: [idCond]);
-                await db.delete('asistencia_reunion', where: 'id_conductor = ?', whereArgs: [idCond]);
-                await db.delete('participante_pasanaco', where: 'id_conductor = ?', whereArgs: [idCond]);
-                await db.delete('ronda_pasanaco', where: 'id_conductor_beneficiario = ?', whereArgs: [idCond]);
-                await db.delete('conductor_automovil', where: 'id_conductor = ?', whereArgs: [idCond]);
-                await db.delete('conductor', where: 'id_conductor = ?', whereArgs: [idCond]);
-              }
-              if (idUsu != null) {
-                await db.delete('usuario', where: 'id_usuario = ?', whereArgs: [idUsu]);
-              }
-            }
-          }
-          await _reordenarConductoresEnTxn(db);
-        } catch (_) {}
-        // Sembrar o actualizar conductores institucionales semilla (incluyendo supervisor)
-        try {
-          await _seedConductores(db, kSupabaseSeedTimestamp);
+          await _aplicarSeedConductores69SiPendiente(db);
         } catch (_) {}
         // Garantizar existencia del usuario institucional Secretario de Hacienda (Tesorero)
         try {
@@ -289,13 +282,77 @@ class DatabaseHelper {
         } catch (_) {}
         // Asegurar columnas extendidas para el módulo de Pasanaco (doble fecha y acta de sorteo)
         await asegurarColumnasPasanaco(db);
-        // Asegurar que la tabla usuario acepte el rol 'inspector' (con permisos de superadmin)
+        // Asegurar índices de consulta rápida para cuotas y pagos
+        try {
+          await db.execute(
+            'CREATE INDEX IF NOT EXISTS idx_cuota_tipo_conductor ON cuota (id_tipo_cuota, id_conductor)',
+          );
+          await db.execute(
+            'CREATE INDEX IF NOT EXISTS idx_cuota_conductor_tipo ON cuota (id_conductor, id_tipo_cuota)',
+          );
+          await db.execute(
+            'CREATE INDEX IF NOT EXISTS idx_cuota_vencimiento ON cuota (fecha_vencimiento)',
+          );
+          await db.execute(
+            'CREATE INDEX IF NOT EXISTS idx_cuota_ronda ON cuota (id_ronda)',
+          );
+          await db.execute(
+            'CREATE INDEX IF NOT EXISTS idx_pago_cuota ON pago (id_cuota)',
+          );
+          await db.execute(
+            'CREATE INDEX IF NOT EXISTS idx_ronda_pasanaco ON ronda_pasanaco (id_pasanaco, numero_ronda)',
+          );
+        } catch (_) {}
+        // Asegurar que la tabla usuario acepte el rol 'inspector'
         await asegurarRolInspector(db);
         // Instalar triggers de captura automática para sincronización con Supabase
         try {
           await SupabaseSyncService.instance.instalarTriggersSQLite(db);
         } catch (_) {}
+        // Migración única: convertir usuarios existentes con rol 'supervisor' (p.ej. Marcos) a 'inspector'
+        // sin crear cuentas nuevas ni impedir futuras designaciones manuales como 'supervisor'.
+        try {
+          await _migrarSupervisoresAInspectorSiPendiente(db);
+        } catch (_) {}
       },
+    );
+  }
+
+  /// Migración única: convierte los usuarios existentes con rol `'supervisor'`
+  /// (incluido Marcos si existe en la BD) al rol `'inspector'` sin crear cuentas nuevas.
+  Future<void> _migrarSupervisoresAInspectorSiPendiente(Database db) async {
+    const claveMigracion = 'migrar_supervisores_a_inspector_v1';
+    final yaAplicada = await db.query(
+      'configuracion',
+      where: 'clave = ?',
+      whereArgs: [claveMigracion],
+      limit: 1,
+    );
+    if (yaAplicada.isNotEmpty) return;
+
+    final now = _now();
+    await db.update(
+      'usuario',
+      {
+        'rol': 'inspector',
+        'updated_at': now,
+        'sincronizado': 0,
+      },
+      where: "LOWER(TRIM(rol)) = 'supervisor'",
+    );
+
+    await db.insert(
+      'configuracion',
+      {
+        'clave': claveMigracion,
+        'valor': '1',
+        'descripcion':
+            'Migración única de usuarios existentes con rol supervisor a inspector',
+        'created_at': now,
+        'updated_at': now,
+        'sincronizado': 0,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
     );
   }
 
@@ -589,7 +646,7 @@ class DatabaseHelper {
     }
 
     if (oldVersion < 6) {
-      await _seedConductores(db, _now());
+      await _seedConductores(db, kConductoresSeed69Timestamp);
     }
 
     if (oldVersion < 7) {
@@ -857,8 +914,8 @@ class DatabaseHelper {
       }
     }
 
-    // Asegurar que los 10 conductores semilla estén sembrados tras crear todas las columnas
-    await _seedConductores(db, _now());
+    // Asegurar que los 69 conductores oficiales estén sembrados tras crear todas las columnas
+    await _seedConductores(db, kConductoresSeed69Timestamp);
   }
 
   // ---------------------------------------------------------------------------
@@ -1228,6 +1285,12 @@ class DatabaseHelper {
     await db.execute(
         'CREATE INDEX idx_cuota_conductor ON cuota (id_conductor, estado)');
     await db.execute(
+        'CREATE INDEX idx_cuota_tipo_conductor ON cuota (id_tipo_cuota, id_conductor)');
+    await db.execute(
+        'CREATE INDEX idx_cuota_conductor_tipo ON cuota (id_conductor, id_tipo_cuota)');
+    await db.execute(
+        'CREATE INDEX idx_cuota_vencimiento ON cuota (fecha_vencimiento)');
+    await db.execute(
         'CREATE INDEX idx_cuota_lote ON cuota (id_lote)');
     await db.execute(
         'CREATE INDEX idx_pago_cuota ON pago (id_cuota)');
@@ -1350,30 +1413,146 @@ class DatabaseHelper {
       }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
 
-    // 2. Siembra de los 10 conductores oficiales del sindicato con sus vehículos
-    await _seedConductores(db, now);
+    // 2. Siembra de los 69 conductores oficiales del sindicato con sus vehículos
+    await _seedConductores(db, kConductoresSeed69Timestamp);
+    await db.insert(
+      'configuracion',
+      {
+        'clave': 'limpieza_total_cuotas_test_v1',
+        'valor': '1',
+        'descripcion': 'Base de datos de cuotas inicializada',
+        'created_at': kConductoresSeed69Timestamp,
+        'updated_at': kConductoresSeed69Timestamp,
+        'sincronizado': 1,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await db.insert(
+      'configuracion',
+      {
+        'clave': kSeedConductores69ConfigKey,
+        'valor': '1',
+        'descripcion':
+            'Padrón oficial de 69 conductores Sindicato Continental 101-127',
+        'created_at': kConductoresSeed69Timestamp,
+        'updated_at': kConductoresSeed69Timestamp,
+        'sincronizado': 1,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
   }
 
-  /// Siembra o repara los 10 conductores institucionales con su usuario, licencia y vehículo asignado.
+  /// Ejecuta por única vez la limpieza de conductores anteriores (conservando a Javier Crispin)
+  /// y siembra el padrón oficial de 69 conductores idéntico al de Supabase.
+  Future<void> _aplicarSeedConductores69SiPendiente(Database db) async {
+    final yaAplicado = await db.query(
+      'configuracion',
+      where: 'clave = ?',
+      whereArgs: [kSeedConductores69ConfigKey],
+      limit: 1,
+    );
+    if (yaAplicado.isNotEmpty) return;
+
+    // Pausar triggers de sincronización durante la migración local para no generar
+    // eliminaciones ni pushes duplicados hacia Supabase.
+    try {
+      await db.rawUpdate(
+        'UPDATE _sync_control SET aplicando_remoto = 1 WHERE id = 1',
+      );
+    } catch (_) {}
+
+    try {
+      final ciJavier = javierCrispinSeed['ci'].toString();
+      final idCondJavier = javierCrispinSeed['id_conductor'].toString();
+
+      final condsBorrar = await db.query(
+        'conductor',
+        columns: ['id_conductor', 'id_usuario'],
+        where:
+            "UPPER(nombre) NOT LIKE '%JAVIER%CRISPIN%' AND COALESCE(ci, '') != ? AND id_conductor != ?",
+        whereArgs: [ciJavier, idCondJavier],
+      );
+
+      for (final row in condsBorrar) {
+        final idCond = row['id_conductor']?.toString();
+        final idUsu = row['id_usuario']?.toString();
+        if (idCond != null && idCond.isNotEmpty) {
+          await db.delete('asistencia', where: 'id_conductor = ?', whereArgs: [idCond]);
+          await db.delete('vueltas', where: 'id_conductor = ?', whereArgs: [idCond]);
+          await db.delete('sancion', where: 'id_conductor = ?', whereArgs: [idCond]);
+          await db.delete('cuota', where: 'id_conductor = ?', whereArgs: [idCond]);
+          await db.delete('asistencia_reunion', where: 'id_conductor = ?', whereArgs: [idCond]);
+          await db.delete('participante_pasanaco', where: 'id_conductor = ?', whereArgs: [idCond]);
+          await db.delete('ronda_pasanaco', where: 'id_conductor_beneficiario = ?', whereArgs: [idCond]);
+          await db.delete('conductor_automovil', where: 'id_conductor = ?', whereArgs: [idCond]);
+          await db.delete('conductor', where: 'id_conductor = ?', whereArgs: [idCond]);
+        }
+        if (idUsu != null && idUsu.isNotEmpty) {
+          await db.delete('usuario', where: 'id_usuario = ?', whereArgs: [idUsu]);
+        }
+      }
+
+      await db.execute(
+        'DELETE FROM automovil WHERE id_auto NOT IN (SELECT id_auto FROM conductor_automovil)',
+      );
+
+      await _seedConductores(db, kConductoresSeed69Timestamp);
+
+      await db.insert(
+        'configuracion',
+        {
+          'clave': kSeedConductores69ConfigKey,
+          'valor': '1',
+          'descripcion':
+              'Padrón oficial de 69 conductores Sindicato Continental 101-127',
+          'created_at': kConductoresSeed69Timestamp,
+          'updated_at': kConductoresSeed69Timestamp,
+          'sincronizado': 1,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    } finally {
+      try {
+        await db.rawUpdate(
+          'UPDATE _sync_control SET aplicando_remoto = 0 WHERE id = 1',
+        );
+      } catch (_) {}
+    }
+  }
+
+  /// Siembra los 68 conductores nuevos del padrón oficial y completa/asegura
+  /// a Javier Crispin (N° 42) con los mismos UUIDs y `sincronizado = 1` que Supabase.
   Future<void> _seedConductores(Database db, String now) async {
     for (int i = 0; i < conductoresSeed.length; i++) {
       try {
         final c = conductoresSeed[i];
         final ciOrig = c['ci']?.toString().trim() ?? '';
         final ciNorm = Normalizadores.normalizarCi(ciOrig);
-        final ext = Normalizadores.extraerExtensionCi(ciOrig);
-        final grupo = '101-127';
-        final interno = i + 1;
+        final ext = (c['extension_ci']?.toString().trim().isNotEmpty ?? false)
+            ? c['extension_ci'].toString().trim()
+            : Normalizadores.extraerExtensionCi(ciOrig);
+        const grupo = '101-127';
+        final interno = (c['numero_interno'] as num?)?.toInt() ?? (i + 1);
         final placaOrig = c['placa']?.toString().trim() ?? '';
-        final placaNorm = Normalizadores.normalizarPlaca(placaOrig);
-        final passHash = hashPassword(c['password']?.toString() ?? '');
+        final placaNorm =
+            (c['placa_normalizada']?.toString().trim().isNotEmpty ?? false)
+                ? c['placa_normalizada'].toString().trim()
+                : Normalizadores.normalizarPlaca(placaOrig);
+        final passHash =
+            (c['password_hash']?.toString().trim().isNotEmpty ?? false)
+                ? c['password_hash'].toString().trim()
+                : hashPassword(c['password']?.toString() ?? ciOrig);
         final rolSeed =
             c['rol']?.toString().trim().toLowerCase() ?? 'conductor';
+        final idConductor =
+            (c['id_conductor']?.toString().trim().isNotEmpty ?? false)
+                ? c['id_conductor'].toString().trim()
+                : _seedUuid('conductor_ci:$ciNorm');
 
         final existe = await db.query(
           'conductor',
-          where: 'ci = ? OR ci_normalizado = ?',
-          whereArgs: [ciOrig, ciNorm],
+          where: 'id_conductor = ? OR ci = ? OR ci_normalizado = ?',
+          whereArgs: [idConductor, ciOrig, ciNorm],
           limit: 1,
         );
 
@@ -1381,8 +1560,10 @@ class DatabaseHelper {
           continue;
         }
 
-        // Verificar si ya existe un usuario con ese correo para reutilizarlo sin violar UNIQUE(gmail)
-        String idUsuario = _seedUuid('usuario_ci:$ciNorm');
+        String idUsuario =
+            (c['id_usuario']?.toString().trim().isNotEmpty ?? false)
+                ? c['id_usuario'].toString().trim()
+                : _seedUuid('usuario_ci:$ciNorm');
         final gmailSeed = c['gmail']?.toString().trim().toLowerCase();
         if (gmailSeed != null && gmailSeed.isNotEmpty) {
           final usuExistente = await db.query(
@@ -1394,35 +1575,42 @@ class DatabaseHelper {
           if (usuExistente.isNotEmpty) {
             idUsuario = usuExistente.first['id_usuario'].toString();
           } else {
-            await db.insert('usuario', {
+            await db.insert(
+              'usuario',
+              {
+                'id_usuario': idUsuario,
+                'rol': rolSeed,
+                'nombre': c['nombre'],
+                'estado': 'activo',
+                'gmail': gmailSeed,
+                'password': passHash,
+                'fecha_creacion': now,
+                'created_at': now,
+                'updated_at': now,
+                'sincronizado': 1,
+              },
+              conflictAlgorithm: ConflictAlgorithm.ignore,
+            );
+          }
+        } else {
+          await db.insert(
+            'usuario',
+            {
               'id_usuario': idUsuario,
               'rol': rolSeed,
               'nombre': c['nombre'],
               'estado': 'activo',
-              'gmail': gmailSeed,
+              'gmail': null,
               'password': passHash,
               'fecha_creacion': now,
               'created_at': now,
               'updated_at': now,
-              'sincronizado': 0,
-            });
-          }
-        } else {
-          await db.insert('usuario', {
-            'id_usuario': idUsuario,
-            'rol': rolSeed,
-            'nombre': c['nombre'],
-            'estado': 'activo',
-            'gmail': null,
-            'password': passHash,
-            'fecha_creacion': now,
-            'created_at': now,
-            'updated_at': now,
-            'sincronizado': 0,
-          });
+              'sincronizado': 1,
+            },
+            conflictAlgorithm: ConflictAlgorithm.ignore,
+          );
         }
 
-        final idConductor = _seedUuid('conductor_ci:$ciNorm');
         await db.insert(
           'conductor',
           {
@@ -1434,8 +1622,11 @@ class DatabaseHelper {
             'extension_ci': ext,
             'grupo': grupo,
             'numero_interno': interno,
-            'licencia': c['licencia'],
-            'fecha_incorporacion': now.substring(0, 10),
+            'fecha_baja': null,
+            'motivo_baja': null,
+            'licencia': c['licencia'] ?? ciOrig,
+            'fecha_incorporacion':
+                c['fecha_incorporacion'] ?? now.substring(0, 10),
             'estado': 'activo',
             'telefono': c['telefono'],
             'fecha_nacimiento': c['fecha_nacimiento'],
@@ -1447,16 +1638,18 @@ class DatabaseHelper {
             'licencia_vencimiento': c['licencia_vencimiento'],
             'created_at': now,
             'updated_at': now,
-            'sincronizado': 0,
+            'sincronizado': 1,
           },
-          conflictAlgorithm: ConflictAlgorithm.replace,
+          conflictAlgorithm: ConflictAlgorithm.ignore,
         );
 
-        String idAuto = _seedUuid('auto_placa:$placaNorm');
+        String idAuto = (c['id_auto']?.toString().trim().isNotEmpty ?? false)
+            ? c['id_auto'].toString().trim()
+            : _seedUuid('auto_placa:$placaNorm');
         final autoExistente = await db.query(
           'automovil',
-          where: 'placa = ? OR placa_normalizada = ?',
-          whereArgs: [placaOrig, placaNorm],
+          where: 'id_auto = ? OR placa = ? OR placa_normalizada = ?',
+          whereArgs: [idAuto, placaOrig, placaNorm],
           limit: 1,
         );
         if (autoExistente.isNotEmpty) {
@@ -1468,12 +1661,17 @@ class DatabaseHelper {
               'id_auto': idAuto,
               'placa': placaOrig,
               'placa_normalizada': placaNorm,
+              'ruat': c['ruat'],
               'soat': c['soat'],
               'fecha_vencimiento_soat': c['fecha_vencimiento_soat'],
-              'ruat': c['ruat'],
+              'foto': null,
+              'marca': null,
+              'modelo': null,
+              'color': null,
+              'capacidad': null,
               'created_at': now,
               'updated_at': now,
-              'sincronizado': 0,
+              'sincronizado': 1,
             },
             conflictAlgorithm: ConflictAlgorithm.ignore,
           );
@@ -1486,12 +1684,171 @@ class DatabaseHelper {
             'id_auto': idAuto,
             'created_at': now,
             'updated_at': now,
-            'sincronizado': 0,
+            'sincronizado': 1,
           },
           conflictAlgorithm: ConflictAlgorithm.ignore,
         );
       } catch (_) {}
     }
+
+    // Completar/asegurar registro de Javier Crispin (N° 42) y su vehículo asignado
+    try {
+      final j = javierCrispinSeed;
+      final idAutoJavier = j['id_auto'].toString();
+      final placaJavier = j['placa'].toString();
+      final placaNormJavier = j['placa_normalizada'].toString();
+
+      final autoJ = await db.query(
+        'automovil',
+        where: 'id_auto = ? OR placa = ? OR placa_normalizada = ?',
+        whereArgs: [idAutoJavier, placaJavier, placaNormJavier],
+        limit: 1,
+      );
+      final String idAutoFinal;
+      if (autoJ.isNotEmpty) {
+        idAutoFinal = autoJ.first['id_auto'].toString();
+      } else {
+        idAutoFinal = idAutoJavier;
+        await db.insert(
+          'automovil',
+          {
+            'id_auto': idAutoJavier,
+            'placa': placaJavier,
+            'placa_normalizada': placaNormJavier,
+            'ruat': j['ruat'],
+            'soat': j['soat'],
+            'fecha_vencimiento_soat': j['fecha_vencimiento_soat'],
+            'foto': null,
+            'marca': null,
+            'modelo': null,
+            'color': null,
+            'capacidad': null,
+            'created_at': now,
+            'updated_at': now,
+            'sincronizado': 1,
+          },
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
+
+      final javierRows = await db.query(
+        'conductor',
+        where:
+            "UPPER(nombre) LIKE '%JAVIER%CRISPIN%' OR ci = ? OR id_conductor = ?",
+        whereArgs: [j['ci'], j['id_conductor']],
+        limit: 1,
+      );
+
+      if (javierRows.isNotEmpty) {
+        final idCondJavier = javierRows.first['id_conductor'].toString();
+        await db.rawUpdate(
+          '''
+          UPDATE conductor SET
+            grupo                = '101-127',
+            numero_interno       = ?,
+            licencia             = COALESCE(NULLIF(licencia, ''), ci),
+            fecha_incorporacion  = COALESCE(NULLIF(fecha_incorporacion, ''), ?),
+            telefono             = COALESCE(NULLIF(telefono, ''), ?),
+            fecha_nacimiento     = COALESCE(NULLIF(fecha_nacimiento, ''), ?),
+            direccion            = COALESCE(NULLIF(direccion, ''), ?),
+            estado_civil         = COALESCE(NULLIF(estado_civil, ''), ?),
+            licencia_categoria   = COALESCE(NULLIF(licencia_categoria, ''), ?),
+            licencia_emision     = COALESCE(NULLIF(licencia_emision, ''), ?),
+            licencia_vencimiento = COALESCE(NULLIF(licencia_vencimiento, ''), ?),
+            estado               = 'activo',
+            updated_at           = ?,
+            sincronizado         = 1
+          WHERE id_conductor = ?
+          ''',
+          [
+            j['numero_interno'],
+            j['fecha_incorporacion_default'],
+            j['telefono'],
+            j['fecha_nacimiento'],
+            j['direccion'],
+            j['estado_civil'],
+            j['licencia_categoria'],
+            j['licencia_emision'],
+            j['licencia_vencimiento'],
+            now,
+            idCondJavier,
+          ],
+        );
+
+        await db.insert(
+          'conductor_automovil',
+          {
+            'id_conductor': idCondJavier,
+            'id_auto': idAutoFinal,
+            'created_at': now,
+            'updated_at': now,
+            'sincronizado': 1,
+          },
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      } else {
+        final idUsuJ = j['id_usuario'].toString();
+        final idCondJ = j['id_conductor'].toString();
+        final createdReal = j['created_at_real'].toString();
+        await db.insert(
+          'usuario',
+          {
+            'id_usuario': idUsuJ,
+            'rol': 'conductor',
+            'nombre': j['nombre'],
+            'estado': 'activo',
+            'gmail': null,
+            'password': j['password_hash'],
+            'fecha_creacion': createdReal,
+            'created_at': createdReal,
+            'updated_at': createdReal,
+            'sincronizado': 1,
+          },
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+        await db.insert(
+          'conductor',
+          {
+            'id_conductor': idCondJ,
+            'id_usuario': idUsuJ,
+            'nombre': j['nombre'],
+            'ci': j['ci'],
+            'ci_normalizado': j['ci'],
+            'extension_ci': j['extension_ci'],
+            'grupo': '101-127',
+            'numero_interno': j['numero_interno'],
+            'fecha_baja': null,
+            'motivo_baja': null,
+            'licencia': j['ci'],
+            'fecha_incorporacion': j['fecha_incorporacion_real'],
+            'estado': 'activo',
+            'telefono': j['telefono'],
+            'fecha_nacimiento': j['fecha_nacimiento'],
+            'direccion': j['direccion'],
+            'estado_civil': j['estado_civil'],
+            'foto': null,
+            'licencia_categoria': j['licencia_categoria'],
+            'licencia_emision': j['licencia_emision'],
+            'licencia_vencimiento': j['licencia_vencimiento'],
+            'created_at': createdReal,
+            'updated_at': now,
+            'sincronizado': 1,
+          },
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+        await db.insert(
+          'conductor_automovil',
+          {
+            'id_conductor': idCondJ,
+            'id_auto': idAutoFinal,
+            'created_at': now,
+            'updated_at': now,
+            'sincronizado': 1,
+          },
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
+    } catch (_) {}
   }
 
   /// Siembra cuotas iniciales de Ayuda Económica y Multas por Falta a Reunión (sin Canastón todavía).
@@ -1971,55 +2328,115 @@ class DatabaseHelper {
   // AUTENTICACIÓN (login_screen / register_screen)
   // ---------------------------------------------------------------------------
 
-  /// Login con CORREO o CI en un solo campo.
-  /// - Si [identificador] contiene '@' → busca por correo (cualquier rol).
-  /// - Si no → lo trata como CI y busca en la ficha del conductor.
-  /// Devuelve el usuario (incluye 'rol') si las credenciales son correctas
-  /// y la cuenta está activa; si no, null.
-  Future<Map<String, dynamic>?> login(
+  /// Login con CORREO o CI en un solo campo, devolviendo estado y mensaje claros.
+  /// - Valida primero en SQLite local (instantáneo, enfoque offline-first).
+  /// - Solo si no coincide localmente, hace una consulta puntual y rápida en Supabase
+  ///   únicamente de ese usuario (sin descargar miles de cuotas/pagos) con timeout corto.
+  Future<ResultadoLogin> loginDetallado(
     String identificador,
     String password,
   ) async {
     final db = await database;
     final id = identificador.trim();
     final hash = hashPassword(password);
+    final ciNorm = id.contains('@') ? null : Normalizadores.normalizarCi(id);
 
-    Future<List<Map<String, dynamic>>> buscar() async {
+    Future<Map<String, dynamic>?> buscarUsuarioLocal() async {
       if (id.contains('@')) {
-        return db.query(
+        final rows = await db.query(
           'usuario',
-          where: 'LOWER(gmail) = ? AND password = ? AND estado = ?',
-          whereArgs: [id.toLowerCase(), hash, 'activo'],
+          where: 'LOWER(gmail) = ?',
+          whereArgs: [id.toLowerCase()],
           limit: 1,
         );
+        return rows.isEmpty ? null : rows.first;
       } else {
-        final ciNorm = Normalizadores.normalizarCi(id);
-        return db.rawQuery('''
+        final rows = await db.rawQuery('''
           SELECT u.*
           FROM usuario u
           JOIN conductor c ON c.id_usuario = u.id_usuario
-          WHERE (c.ci = ? OR c.ci_normalizado = ?)
-            AND u.password = ?
-            AND u.estado = 'activo'
+          WHERE c.ci = ? OR c.ci_normalizado = ?
           LIMIT 1
-        ''', [id, ciNorm, hash]);
+        ''', [id, ciNorm]);
+        return rows.isEmpty ? null : rows.first;
       }
     }
 
-    // Sincronizar con Supabase antes de autenticar para reconocer usuarios
-    // o contraseñas creadas/modificadas en otros dispositivos.
-    try {
-      await SupabaseSyncService.instance.sincronizarAhora(forzarPull: true);
-    } catch (_) {}
-
-    var res = await buscar();
-    if (res.isEmpty) {
-      // Si la BD venía de una migración antigua donde no se sembraron los conductores semilla,
-      // sembrarlos/repararlos automáticamente y volver a intentar.
-      await _seedConductores(db, kSupabaseSeedTimestamp);
-      res = await buscar();
+    ResultadoLogin evaluar(Map<String, dynamic>? u) {
+      if (u == null) {
+        return const ResultadoLogin(
+          estado: EstadoLogin.noEncontrado,
+          mensaje: 'Datos no encontrados. Verifica tu correo o CI.',
+        );
+      }
+      final estadoCuenta = u['estado']?.toString().trim().toLowerCase() ?? '';
+      if (estadoCuenta != 'activo') {
+        return const ResultadoLogin(
+          estado: EstadoLogin.inactivo,
+          mensaje: 'Tu cuenta se encuentra inactiva. Contacta al administrador.',
+        );
+      }
+      if (u['password']?.toString() != hash) {
+        return const ResultadoLogin(
+          estado: EstadoLogin.passwordIncorrecto,
+          mensaje: 'Contraseña incorrecta. Verifica e intenta nuevamente.',
+        );
+      }
+      return ResultadoLogin(estado: EstadoLogin.exitoso, usuario: u);
     }
-    return res.isEmpty ? null : res.first;
+
+    // 1. Validación local inmediata (sin esperar a Supabase)
+    var localUser = await buscarUsuarioLocal();
+    if (localUser == null) {
+      // Solo sembrar conductores si la BD está vacía (evita re-sembrar en cada error de tipeo)
+      final totalCond = Sqflite.firstIntValue(
+            await db.rawQuery('SELECT COUNT(*) FROM conductor'),
+          ) ??
+          0;
+      if (totalCond == 0) {
+        await _seedConductores(db, kSupabaseSeedTimestamp);
+        localUser = await buscarUsuarioLocal();
+      }
+    }
+
+    final resLocal = evaluar(localUser);
+    if (resLocal.esExitoso) {
+      // Sincronización general en segundo plano sin frenar el ingreso
+      unawaited(SupabaseSyncService.instance.sincronizarAhora(forzarPull: true));
+      return resLocal;
+    }
+
+    // 2. Si no coincidió en local (usuario nuevo o contraseña cambiada en otro equipo),
+    //    consultar únicamente ese usuario en Supabase (1 fila, timeout corto de 4 s).
+    final remotoUser =
+        await SupabaseSyncService.instance.buscarUsuarioRemotoParaLogin(
+      identificador: id,
+      ciNormalizado: ciNorm,
+      timeout: const Duration(seconds: 4),
+    );
+
+    if (remotoUser != null) {
+      final resRemoto = evaluar(remotoUser);
+      if (resRemoto.esExitoso) {
+        unawaited(
+          SupabaseSyncService.instance.sincronizarAhora(forzarPull: true),
+        );
+      }
+      return resRemoto;
+    }
+
+    return resLocal;
+  }
+
+  /// Login con CORREO o CI en un solo campo.
+  /// Devuelve el usuario (incluye 'rol') si las credenciales son correctas
+  /// y la cuenta está activa; si no, null.
+  Future<Map<String, dynamic>?> login(
+    String identificador,
+    String password,
+  ) async {
+    final res = await loginDetallado(identificador, password);
+    return res.esExitoso ? res.usuario : null;
   }
 
   /// Crea un usuario de personal (superadmin, inspector, admin, supervisor o tesorero).
@@ -2963,6 +3380,7 @@ class DatabaseHelper {
     final now = _now();
     final datos = <String, dynamic>{
       'rol': nuevoRol,
+      'estado': 'activo',
       'updated_at': now,
       'sincronizado': 0,
     };
@@ -2978,6 +3396,7 @@ class DatabaseHelper {
       where: 'id_usuario = ?',
       whereArgs: [idUsuario],
     );
+    SupabaseSyncService.instance.notificarCambioLocal();
   }
 
   /// Releva a un miembro del Directorio.
@@ -2992,12 +3411,14 @@ class DatabaseHelper {
         'usuario',
         {
           'rol': 'conductor',
+          'estado': 'activo',
           'updated_at': now,
           'sincronizado': 0,
         },
         where: 'id_usuario = ?',
         whereArgs: [idUsuario],
       );
+      SupabaseSyncService.instance.notificarCambioLocal();
       return true; // Es conductor y volvió a rol conductor
     } else {
       await db.update(
@@ -3010,6 +3431,7 @@ class DatabaseHelper {
         where: 'id_usuario = ?',
         whereArgs: [idUsuario],
       );
+      SupabaseSyncService.instance.notificarCambioLocal();
       return false; // Era usuario externo
     }
   }

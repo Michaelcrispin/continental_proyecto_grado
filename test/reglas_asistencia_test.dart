@@ -131,4 +131,29 @@ void main() {
       expect(ReglasAsistencia.esHoraCastigo(horaActual: '22:30'), isTrue);
     });
   });
+
+  group('ReglasAsistencia - Rotación alterna Teleférico / Puente Bolivia', () {
+    test('23 Nov 2026 es Teleférico, 24 Nov Puente Bolivia, 25 Nov Teleférico', () {
+      expect(ReglasAsistencia.esDiaRutaTeleferico(DateTime(2026, 11, 23)), isTrue);
+      expect(ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime(2026, 11, 24)), isTrue);
+      expect(ReglasAsistencia.esDiaRutaTeleferico(DateTime(2026, 11, 25)), isTrue);
+      expect(ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime(2026, 11, 26)), isTrue);
+      expect(ReglasAsistencia.esDiaRutaTeleferico(DateTime(2026, 11, 27)), isTrue);
+      expect(ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime(2026, 11, 28)), isTrue);
+      expect(ReglasAsistencia.esDiaRutaTeleferico(DateTime(2026, 11, 29)), isTrue);
+      expect(ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime(2026, 11, 30)), isTrue);
+    });
+
+    test('01 Dic Teleférico, 02 Dic Puente Bolivia, 03 Dic Teleférico', () {
+      expect(ReglasAsistencia.esDiaRutaTeleferico(DateTime(2026, 12, 1)), isTrue);
+      expect(ReglasAsistencia.nombreRutaDelDia(DateTime(2026, 12, 1)), 'Ruta Teleférico');
+      expect(ReglasAsistencia.esDiaRutaPuenteBolivia(DateTime(2026, 12, 2)), isTrue);
+      expect(ReglasAsistencia.nombreRutaDelDia(DateTime(2026, 12, 2)), 'Ruta Puente Bolivia');
+      expect(
+        ReglasAsistencia.proximoDiaRutaTeleferico(DateTime(2026, 12, 2)),
+        DateTime(2026, 12, 3),
+      );
+      expect(ReglasAsistencia.esDiaRutaTeleferico(DateTime(2026, 12, 3)), isTrue);
+    });
+  });
 }

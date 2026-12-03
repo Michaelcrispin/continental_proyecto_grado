@@ -4,6 +4,7 @@ import '../core/permisos.dart';
 import '../services/economia_repo.dart';
 import '../services/sesion_service.dart';
 import '../services/supabase_sync_service.dart';
+import '../widgets/app_snackbar.dart';
 import '../widgets/avatar_conductor.dart';
 import 'crear_reunion_screen.dart';
 import 'cuotas/cuota_detalle_screen.dart';
@@ -225,13 +226,9 @@ class _ReunionesScreenState extends State<ReunionesScreen> {
     // Bloqueo de seguridad: no se puede cerrar ni multar una reunión cuya fecha u hora aún no llega
     final fechaStr = r['fecha']?.toString();
     if (_esReunionAunFutura(fechaStr)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            '${_tituloEsperaReunion(fechaStr)} (${_formatearFechaReunion(fechaStr)}).',
-          ),
-          backgroundColor: const Color(0xFF2563EB),
-        ),
+      AppSnackBar.info(
+        context,
+        '${_tituloEsperaReunion(fechaStr)} (${_formatearFechaReunion(fechaStr)}).',
       );
       return;
     }
@@ -359,22 +356,16 @@ class _ReunionesScreenState extends State<ReunionesScreen> {
       if (mounted) {
         final cant = res['multas_generadas'] as int? ?? 0;
         final total = (res['total_multas_bs'] as num?)?.toDouble() ?? 0.0;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              cant > 0
-                  ? 'Reunión cerrada. Se crearon $cant multas por Bs. ${total.toStringAsFixed(2)}.'
-                  : 'Reunión cerrada sin multas (asistencia perfecta).',
-            ),
-            backgroundColor: const Color(0xFF10B981),
-          ),
+        AppSnackBar.exito(
+          context,
+          cant > 0
+              ? 'Reunión cerrada. Se crearon $cant multas por Bs. ${total.toStringAsFixed(2)}.'
+              : 'Reunión cerrada sin multas (asistencia perfecta).',
         );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-        );
+        AppSnackBar.error(context, 'Error: $e');
       }
     }
   }
@@ -421,15 +412,11 @@ class _ReunionesScreenState extends State<ReunionesScreen> {
         await EconomiaRepo.instance.eliminarReunion(r['id_reunion'].toString());
         _cargarReuniones();
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Reunión eliminada correctamente.')),
-          );
+          AppSnackBar.exito(context, 'Reunión eliminada correctamente.');
         }
       } catch (e) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error al eliminar reunión: $e')),
-          );
+          AppSnackBar.error(context, 'Error al eliminar reunión: $e');
         }
       }
     }
@@ -955,6 +942,62 @@ class _ReunionesScreenState extends State<ReunionesScreen> {
                     ),
                   ],
                 ),
+
+                // 4. Botón directo para cobrar multas cuando la reunión ya cerró con faltas
+                if (esCerrada &&
+                    idTipoCuota != null &&
+                    idTipoCuota.isNotEmpty &&
+                    faltas > 0 &&
+                    puedeGestionar) ...[
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      onPressed: () async {
+                        await Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => CuotaDetalleScreen(
+                              cuota: {
+                                'id_tipo_cuota': idTipoCuota,
+                                'nombre': 'Multa: $tema',
+                                'descripcion':
+                                    'Multas por falta a la reunión "$tema" ($fecha)',
+                                'monto_sugerido': multa,
+                                'categoria': 'multa',
+                              },
+                            ),
+                          ),
+                        );
+                        if (mounted) _cargarReuniones();
+                      },
+                      icon: const Icon(
+                        Icons.payments_rounded,
+                        size: 18,
+                        color: Colors.white,
+                      ),
+                      label: Text(
+                        'Cobrar Multas ($faltas faltas · Bs. ${(faltas * multa).toStringAsFixed(0)})',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white,
+                        ),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: _kVerdeOscuro,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -1226,9 +1269,7 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
     final esCerrada =
         widget.reunion['estado']?.toString().toLowerCase() == 'cerrada';
     if (esCerrada) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Esta reunión ya fue cerrada.')),
-      );
+      AppSnackBar.advertencia(context, 'Esta reunión ya fue cerrada.');
       return;
     }
 
@@ -1236,13 +1277,9 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
     if (_esReunionFutura) {
       final fechaRaw = widget.reunion['fecha']?.toString();
       final fechaFmt = _formatearFechaReunion(fechaRaw);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            '${_tituloEsperaReunion(fechaRaw)} ($fechaFmt). La asistencia se habilitará al iniciar.',
-          ),
-          backgroundColor: const Color(0xFF2563EB),
-        ),
+      AppSnackBar.info(
+        context,
+        '${_tituloEsperaReunion(fechaRaw)} ($fechaFmt). La asistencia se habilitará al iniciar.',
       );
       return;
     }
@@ -1278,15 +1315,15 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
           .marcarTodosAsistenciaReunion(idReunion, nuevoEstado);
       await _cargarAsistencia();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              nuevoEstado == 'presente'
-                  ? 'Todos los conductores fueron marcados como PRESENTES.'
-                  : 'Todos los conductores fueron marcados con FALTA.',
-            ),
-            duration: const Duration(seconds: 1),
-          ),
+        AppSnackBar.mostrar(
+          context,
+          mensaje: nuevoEstado == 'presente'
+              ? 'Todos los conductores fueron marcados como PRESENTES.'
+              : 'Todos los conductores fueron marcados con FALTA.',
+          tipo: nuevoEstado == 'presente'
+              ? AppSnackBarTipo.exito
+              : AppSnackBarTipo.advertencia,
+          duracion: const Duration(seconds: 2),
         );
       }
     } catch (_) {}
@@ -1297,13 +1334,9 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
     if (_esReunionFutura) {
       final fechaRaw = widget.reunion['fecha']?.toString();
       final fechaFmt = _formatearFechaReunion(fechaRaw);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            '${_tituloEsperaReunion(fechaRaw)} ($fechaFmt).',
-          ),
-          backgroundColor: const Color(0xFF2563EB),
-        ),
+      AppSnackBar.info(
+        context,
+        '${_tituloEsperaReunion(fechaRaw)} ($fechaFmt).',
       );
       return;
     }
@@ -1393,20 +1426,15 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
       if (mounted) {
         final cant = res['multas_generadas'] as int? ?? 0;
         final total = (res['total_multas_bs'] as num?)?.toDouble() ?? 0.0;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-                'Reunión cerrada. Se crearon $cant multas por Bs. ${total.toStringAsFixed(2)}.'),
-            backgroundColor: const Color(0xFF10B981),
-          ),
+        AppSnackBar.exito(
+          context,
+          'Reunión cerrada. Se crearon $cant multas por Bs. ${total.toStringAsFixed(2)}.',
         );
         Navigator.pop(context, true);
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-        );
+        AppSnackBar.error(context, 'Error: $e');
       }
     }
   }
@@ -1520,7 +1548,8 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
           ),
         ],
       ),
-      // Ocultar el botón "Finalizar" mientras la reunión sea futura (aún no llega el día)
+      // Ocultar el botón "Finalizar" mientras la reunión sea futura;
+      // si ya cerró con faltas, mostrar acceso directo a "Cobrar Multas".
       floatingActionButton: (!esCerrada && !esFutura)
           ? FloatingActionButton.extended(
               backgroundColor: _kVerdeOscuro,
@@ -1535,7 +1564,43 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
               ),
               onPressed: _cerrarDesdeAqui,
             )
-          : null,
+          : (esCerrada &&
+                  faltas > 0 &&
+                  (widget.reunion['id_tipo_cuota']?.toString().isNotEmpty ??
+                      false) &&
+                  Permisos.puedeEditar(
+                    SesionService.instance.rol,
+                    Permisos.moduloControlEconomico,
+                  ))
+              ? FloatingActionButton.extended(
+                  backgroundColor: _kVerdeOscuro,
+                  foregroundColor: Colors.white,
+                  elevation: 4,
+                  icon: const Icon(Icons.payments_rounded),
+                  label: Text(
+                    'Cobrar Multas ($faltas)',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => CuotaDetalleScreen(
+                          cuota: {
+                            'id_tipo_cuota':
+                                widget.reunion['id_tipo_cuota'].toString(),
+                            'nombre': 'Multa: $tema',
+                            'descripcion':
+                                'Multas por falta a la reunión "$tema" ($fecha)',
+                            'monto_sugerido': multa,
+                            'categoria': 'multa',
+                          },
+                        ),
+                      ),
+                    );
+                  },
+                )
+              : null,
     );
   }
 

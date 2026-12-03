@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../services/asistencia_repo.dart';
 import '../../../services/database_helper.dart';
+import '../../../widgets/app_snackbar.dart';
 
 /// Modal para que el Superadmin simule llegadas en tiempo real para la defensa de grado.
 class SimulacionAsistenciaDialog extends StatefulWidget {
@@ -59,16 +60,13 @@ class _SimulacionAsistenciaDialogState extends State<SimulacionAsistenciaDialog>
     if (!mounted) return;
     setState(() => _procesando = false);
 
+    AppSnackBar.mostrar(
+      context,
+      mensaje: res.mensaje,
+      tipo: res.esTardanza ? AppSnackBarTipo.advertencia : AppSnackBarTipo.exito,
+    );
     Navigator.pop(context);
     widget.onSimulacionAplicada();
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(res.mensaje),
-        backgroundColor: res.esTardanza ? const Color(0xFFF59E0B) : const Color(0xFF10B981),
-        duration: const Duration(seconds: 4),
-      ),
-    );
   }
 
   Future<void> _purgarSimuladas() async {
@@ -76,11 +74,12 @@ class _SimulacionAsistenciaDialogState extends State<SimulacionAsistenciaDialog>
     final count = await AsistenciaRepo.instance.purgarAsistenciasSimuladas();
     if (!mounted) return;
     setState(() => _procesando = false);
+    AppSnackBar.info(
+      context,
+      'Se eliminaron $count registros de prueba simulados.',
+    );
     Navigator.pop(context);
     widget.onSimulacionAplicada();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Se eliminaron $count registros de prueba simulados.')),
-    );
   }
 
   @override

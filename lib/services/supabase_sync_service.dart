@@ -114,9 +114,10 @@ class SupabaseSyncService {
       _verificarCambiosLocalesPendientes();
     });
 
-    // 4. Sincronización periódica completa cada 6 segundos (respaldo multi-dispositivo)
+    // 4. Sincronización periódica completa cada 25 segundos (respaldo multi-dispositivo;
+    //    los cambios inmediatos llegan en vivo vía WebSocket Realtime)
     _timerPullRemoto?.cancel();
-    _timerPullRemoto = Timer.periodic(const Duration(seconds: 6), (_) {
+    _timerPullRemoto = Timer.periodic(const Duration(seconds: 25), (_) {
       sincronizarAhora(forzarPull: true);
     });
   }
@@ -239,6 +240,99 @@ class SupabaseSyncService {
     } catch (_) {}
   }
 
+  /// Búsqueda rápida y puntual en Supabase solo para el login (1 usuario máx.),
+  /// evitando descargar las 19 tablas completas (miles de cuotas/pagos) al iniciar sesión.
+  /// Devuelve la fila remota de `usuario` si existe en Supabase, o `null` si no existe / no hay red.
+  Future<Map<String, dynamic>?> buscarUsuarioRemotoParaLogin({
+    required String identificador,
+    String? ciNormalizado,
+    Duration timeout = const Duration(seconds: 4),
+  }) async {
+    final id = identificador.trim();
+    if (id.isEmpty) return null;
+
+    try {
+      Map<String, dynamic>? usuarioRemoto;
+      Map<String, dynamic>? conductorRemoto;
+
+      if (id.contains('@')) {
+        final correo = id.toLowerCase();
+        final enc = Uri.encodeQueryComponent(correo);
+        final rows = await _httpGetList(
+          '/rest/v1/usuario?select=*&gmail=ilike.$enc&limit=5',
+          timeout: timeout,
+        );
+        if (rows != null) {
+          for (final r in rows) {
+            if (r['gmail']?.toString().trim().toLowerCase() == correo) {
+              usuarioRemoto = r;
+              break;
+            }
+          }
+        }
+      } else {
+        final encCi = Uri.encodeQueryComponent(id);
+        final ciNorm = (ciNormalizado ?? id).trim();
+        final encNorm = Uri.encodeQueryComponent(ciNorm);
+        final condRows = await _httpGetList(
+          '/rest/v1/conductor?select=*&or=(ci.eq.$encCi,ci_normalizado.eq.$encNorm)&limit=1',
+          timeout: timeout,
+        );
+        if (condRows != null && condRows.isNotEmpty) {
+          conductorRemoto = condRows.first;
+          final idUsuario = conductorRemoto['id_usuario']?.toString() ?? '';
+          if (idUsuario.isNotEmpty) {
+            final encUid = Uri.encodeQueryComponent(idUsuario);
+            final usuRows = await _httpGetList(
+              '/rest/v1/usuario?select=*&id_usuario=eq.$encUid&limit=1',
+              timeout: timeout,
+            );
+            if (usuRows != null && usuRows.isNotEmpty) {
+              usuarioRemoto = usuRows.first;
+            }
+          }
+        }
+      }
+
+      // Guardar localmente el usuario (y conductor) recién encontrado si no hay sync activa
+      if (usuarioRemoto != null && !_sincronizando) {
+        try {
+          final db = await DatabaseHelper.instance.database;
+          await db.execute('PRAGMA foreign_keys = OFF');
+          await _setAplicandoRemoto(db, true);
+          try {
+            await _reconciliarIdsNaturales(db, 'usuario', [usuarioRemoto]);
+            final datosUsu = Map<String, dynamic>.from(usuarioRemoto);
+            datosUsu['sincronizado'] = 1;
+            await db.insert(
+              'usuario',
+              datosUsu,
+              conflictAlgorithm: ConflictAlgorithm.replace,
+            );
+
+            if (conductorRemoto != null) {
+              await _reconciliarIdsNaturales(db, 'conductor', [conductorRemoto]);
+              final datosCond = Map<String, dynamic>.from(conductorRemoto);
+              datosCond['sincronizado'] = 1;
+              await db.insert(
+                'conductor',
+                datosCond,
+                conflictAlgorithm: ConflictAlgorithm.replace,
+              );
+            }
+          } finally {
+            await _setAplicandoRemoto(db, false);
+            await db.execute('PRAGMA foreign_keys = ON');
+          }
+        } catch (_) {}
+      }
+
+      return usuarioRemoto;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Ejecuta el ciclo de sincronización con Supabase:
   /// 1. Envía eliminaciones pendientes (`_sync_eliminados`).
   /// 2. Si [forzarPull] es true (o la nube aún no fue consultada), descarga cambios
@@ -286,7 +380,7 @@ class SupabaseSyncService {
   }
 
   // ===========================================================================
-  // PASO 1: EMPUJAR ELIMINACIONES LOCALES A SUPABASE
+  // PASO 1: EMPUJAR ELIMINACIONES LOCALES A SUPABASE (EN LOTES `in.(...)`)
   // ===========================================================================
   Future<void> _empujarEliminacionesPendientes(Database db) async {
     final eliminados = await db.query(
@@ -295,7 +389,11 @@ class SupabaseSyncService {
     );
     if (eliminados.isEmpty) return;
 
-    for (final row in eliminados) {
+    const batchSize = 100;
+    int i = 0;
+
+    while (i < eliminados.length) {
+      final row = eliminados[i];
       final idCola = row['id_cola'] as int;
       final tabla = row['tabla']?.toString() ?? '';
       final pkCol = row['pk_col']?.toString() ?? '';
@@ -304,22 +402,74 @@ class SupabaseSyncService {
       final pkVal2 = row['pk_val2']?.toString();
 
       if (tabla.isEmpty || pkCol.isEmpty || pkVal.isEmpty) {
-        await db.delete('_sync_eliminados', where: 'id_cola = ?', whereArgs: [idCola]);
-        continue;
-      }
-
-      String query = '$pkCol=eq.${Uri.encodeQueryComponent(pkVal)}';
-      if (pkCol2 != null && pkCol2.isNotEmpty && pkVal2 != null) {
-        query += '&$pkCol2=eq.${Uri.encodeQueryComponent(pkVal2)}';
-      }
-
-      final ok = await _httpDelete('/rest/v1/$tabla?$query');
-      if (ok) {
         await db.delete(
           '_sync_eliminados',
           where: 'id_cola = ?',
           whereArgs: [idCola],
         );
+        i++;
+        continue;
+      }
+
+      // Llave compuesta (ej. conductor_automovil): eliminación individual
+      if (pkCol2 != null && pkCol2.isNotEmpty && pkVal2 != null) {
+        final query =
+            '$pkCol=eq.${Uri.encodeQueryComponent(pkVal)}&$pkCol2=eq.${Uri.encodeQueryComponent(pkVal2)}';
+        final ok = await _httpDelete('/rest/v1/$tabla?$query');
+        if (ok) {
+          await db.delete(
+            '_sync_eliminados',
+            where: 'id_cola = ?',
+            whereArgs: [idCola],
+          );
+          i++;
+        } else {
+          break;
+        }
+        continue;
+      }
+
+      // Agrupar filas consecutivas de la misma tabla y PK simple (respeta el orden FIFO / FKs)
+      final idsCola = <int>[idCola];
+      final valoresPk = <String>[pkVal];
+      int j = i + 1;
+      while (j < eliminados.length && idsCola.length < batchSize) {
+        final sig = eliminados[j];
+        final sigTabla = sig['tabla']?.toString() ?? '';
+        final sigPkCol = sig['pk_col']?.toString() ?? '';
+        final sigPkVal = sig['pk_val']?.toString() ?? '';
+        final sigPkCol2 = sig['pk_col2']?.toString();
+        if (sigTabla == tabla &&
+            sigPkCol == pkCol &&
+            sigPkVal.isNotEmpty &&
+            (sigPkCol2 == null || sigPkCol2.isEmpty)) {
+          idsCola.add(sig['id_cola'] as int);
+          valoresPk.add(sigPkVal);
+          j++;
+        } else {
+          break;
+        }
+      }
+
+      final String query;
+      if (valoresPk.length == 1) {
+        query = '$pkCol=eq.${Uri.encodeQueryComponent(valoresPk.first)}';
+      } else {
+        final lista = valoresPk
+            .map((v) => '"${v.replaceAll('"', '')}"')
+            .join(',');
+        query = '$pkCol=in.(${Uri.encodeQueryComponent(lista)})';
+      }
+
+      final ok = await _httpDelete('/rest/v1/$tabla?$query');
+      if (ok) {
+        final placeholders = List.filled(idsCola.length, '?').join(',');
+        await db.delete(
+          '_sync_eliminados',
+          where: 'id_cola IN ($placeholders)',
+          whereArgs: idsCola,
+        );
+        i = j;
       } else {
         // Si no hay red, detenemos la cola para reintentar en el siguiente ciclo
         break;
@@ -340,11 +490,11 @@ class SupabaseSyncService {
         '${r['tabla']}:${r['pk_val']}:${r['pk_val2'] ?? ''}',
     };
 
-    // Descargar todas las tablas en paralelo por lotes para máxima velocidad
+    // Descargar todas las tablas en paralelo con paginación automática (>1000 filas)
     final Map<String, List<Map<String, dynamic>>> remotosPorTabla = {};
     final resultados = await Future.wait(
       _tablasOrdenadas.map((t) async {
-        final lista = await _httpGetList('/rest/v1/$t?select=*');
+        final lista = await _httpGetAllRows(t);
         return MapEntry(t, lista);
       }),
     );
@@ -376,8 +526,8 @@ class SupabaseSyncService {
       }
 
       // 2. Aplicar todas las inserciones, actualizaciones y bajas dentro de
-      // una sola transacción atómica de SQLite (con foreign_keys = OFF durante la
-      // transacción) para que la interfaz nunca lea datos a medio escribir.
+      // una sola transacción atómica en lote (batch) de SQLite para máxima
+      // fluidez incluso con miles de cuotas y pagos.
       await db.execute('PRAGMA foreign_keys = OFF');
       await db.transaction((txn) async {
         for (final tabla in _tablasOrdenadas) {
@@ -399,6 +549,8 @@ class SupabaseSyncService {
             for (final l in localesList) keyDe(l): l,
           };
           final remotosKeys = <String>{};
+          final batch = txn.batch();
+          int cambiosTabla = 0;
 
           for (final r in remotos) {
             final key = keyDe(r);
@@ -415,12 +567,12 @@ class SupabaseSyncService {
 
             final local = localesMap[key];
             if (local == null) {
-              await txn.insert(
+              batch.insert(
                 tabla,
                 datosRemotos,
                 conflictAlgorithm: ConflictAlgorithm.replace,
               );
-              totalCambios++;
+              cambiosTabla++;
             } else {
               final localSync = (local['sincronizado'] as num?)?.toInt() ?? 1;
               final localUpd = local['updated_at']?.toString() ?? '';
@@ -438,7 +590,7 @@ class SupabaseSyncService {
 
               if (debeActualizar) {
                 if (esCompuesta) {
-                  await txn.update(
+                  batch.update(
                     tabla,
                     datosRemotos,
                     where: 'id_conductor = ? AND id_auto = ?',
@@ -448,14 +600,14 @@ class SupabaseSyncService {
                     ],
                   );
                 } else {
-                  await txn.update(
+                  batch.update(
                     tabla,
                     datosRemotos,
                     where: '$pk = ?',
                     whereArgs: [key],
                   );
                 }
-                totalCambios++;
+                cambiosTabla++;
               }
             }
           }
@@ -469,21 +621,26 @@ class SupabaseSyncService {
               final localUpd = l['updated_at']?.toString() ?? '';
               if (localSync == 1 || localUpd == kSupabaseSeedTimestamp) {
                 if (esCompuesta) {
-                  await txn.delete(
+                  batch.delete(
                     tabla,
                     where: 'id_conductor = ? AND id_auto = ?',
                     whereArgs: [l['id_conductor'], l['id_auto']],
                   );
                 } else {
-                  await txn.delete(
+                  batch.delete(
                     tabla,
                     where: '$pk = ?',
                     whereArgs: [key],
                   );
                 }
-                totalCambios++;
+                cambiosTabla++;
               }
             }
+          }
+
+          if (cambiosTabla > 0) {
+            await batch.commit(noResult: true);
+            totalCambios += cambiosTabla;
           }
         }
       });
@@ -719,24 +876,33 @@ class SupabaseSyncService {
         }
       }
     } else if (tabla == 'pago') {
-      for (final r in remotos) {
-        final remPagoId = r['id_pago']?.toString() ?? '';
-        final nroRecibo = r['nro_recibo']?.toString().trim() ?? '';
-        if (remPagoId.isEmpty || nroRecibo.isEmpty) continue;
+      final locRows = await db.query(
+        'pago',
+        columns: ['id_pago', 'nro_recibo'],
+      );
+      if (locRows.isNotEmpty) {
+        final porRecibo = <String, String>{};
+        for (final row in locRows) {
+          final nro = row['nro_recibo']?.toString().trim() ?? '';
+          final id = row['id_pago']?.toString() ?? '';
+          if (nro.isNotEmpty && id.isNotEmpty) {
+            porRecibo[nro] = id;
+          }
+        }
+        for (final r in remotos) {
+          final remPagoId = r['id_pago']?.toString() ?? '';
+          final nroRecibo = r['nro_recibo']?.toString().trim() ?? '';
+          if (remPagoId.isEmpty || nroRecibo.isEmpty) continue;
 
-        final loc = await db.query(
-          'pago',
-          where: 'nro_recibo = ? AND id_pago != ?',
-          whereArgs: [nroRecibo, remPagoId],
-          limit: 1,
-        );
-        if (loc.isNotEmpty) {
-          final locPagoId = loc.first['id_pago'].toString();
-          await db.rawUpdate(
-            'UPDATE pago SET id_pago = ? WHERE id_pago = ?',
-            [remPagoId, locPagoId],
-          );
-          reconciliados++;
+          final locPagoId = porRecibo[nroRecibo];
+          if (locPagoId != null && locPagoId != remPagoId) {
+            await db.rawUpdate(
+              'UPDATE pago SET id_pago = ? WHERE id_pago = ?',
+              [remPagoId, locPagoId],
+            );
+            porRecibo[nroRecibo] = remPagoId;
+            reconciliados++;
+          }
         }
       }
     }
@@ -855,71 +1021,79 @@ class SupabaseSyncService {
       if (pendientes.isEmpty) continue;
 
       final pk = _pkTabla[tabla]!;
-      final payload = pendientes.map((fila) {
-        final copia = Map<String, dynamic>.from(fila);
-        copia['sincronizado'] = 1;
-        return copia;
-      }).toList();
+      const chunkSize = 500;
 
-      final ok = await _httpUpsert(
-        '/rest/v1/$tabla?on_conflict=$pk',
-        payload,
-      );
+      for (int offset = 0; offset < pendientes.length; offset += chunkSize) {
+        final end = (offset + chunkSize < pendientes.length)
+            ? offset + chunkSize
+            : pendientes.length;
+        final subPendientes = pendientes.sublist(offset, end);
+        final payload = subPendientes.map((fila) {
+          final copia = Map<String, dynamic>.from(fila);
+          copia['sincronizado'] = 1;
+          return copia;
+        }).toList();
 
-      if (ok) {
-        await _setAplicandoRemoto(db, true);
-        try {
-          final batch = db.batch();
-          for (final fila in pendientes) {
-            if (tabla == 'conductor_automovil') {
-              batch.update(
-                tabla,
-                {'sincronizado': 1},
-                where: 'id_conductor = ? AND id_auto = ?',
-                whereArgs: [fila['id_conductor'], fila['id_auto']],
-              );
-            } else {
-              batch.update(
-                tabla,
-                {'sincronizado': 1},
-                where: '$pk = ?',
-                whereArgs: [fila[pk]],
-              );
-            }
-          }
-          await batch.commit(noResult: true);
-        } finally {
-          await _setAplicandoRemoto(db, false);
-        }
-      } else if (payload.length > 1) {
-        // Fallback fila por fila si alguna fila individual tuvo conflicto
-        for (int i = 0; i < payload.length; i++) {
-          final item = payload[i];
-          final orig = pendientes[i];
-          final okItem = await _httpUpsert(
-            '/rest/v1/$tabla?on_conflict=$pk',
-            [item],
-          );
-          if (okItem) {
-            await _setAplicandoRemoto(db, true);
-            try {
+        final ok = await _httpUpsert(
+          '/rest/v1/$tabla?on_conflict=$pk',
+          payload,
+        );
+
+        if (ok) {
+          await _setAplicandoRemoto(db, true);
+          try {
+            final batch = db.batch();
+            for (final fila in subPendientes) {
               if (tabla == 'conductor_automovil') {
-                await db.update(
+                batch.update(
                   tabla,
                   {'sincronizado': 1},
                   where: 'id_conductor = ? AND id_auto = ?',
-                  whereArgs: [orig['id_conductor'], orig['id_auto']],
+                  whereArgs: [fila['id_conductor'], fila['id_auto']],
                 );
               } else {
-                await db.update(
+                batch.update(
                   tabla,
                   {'sincronizado': 1},
                   where: '$pk = ?',
-                  whereArgs: [orig[pk]],
+                  whereArgs: [fila[pk]],
                 );
               }
-            } finally {
-              await _setAplicandoRemoto(db, false);
+            }
+            await batch.commit(noResult: true);
+          } finally {
+            await _setAplicandoRemoto(db, false);
+          }
+        } else if (payload.length > 1) {
+          // Fallback fila por fila si alguna fila individual tuvo conflicto
+          for (int i = 0; i < payload.length; i++) {
+            final item = payload[i];
+            final orig = subPendientes[i];
+            final okItem = await _httpUpsert(
+              '/rest/v1/$tabla?on_conflict=$pk',
+              [item],
+            );
+            if (okItem) {
+              await _setAplicandoRemoto(db, true);
+              try {
+                if (tabla == 'conductor_automovil') {
+                  await db.update(
+                    tabla,
+                    {'sincronizado': 1},
+                    where: 'id_conductor = ? AND id_auto = ?',
+                    whereArgs: [orig['id_conductor'], orig['id_auto']],
+                  );
+                } else {
+                  await db.update(
+                    tabla,
+                    {'sincronizado': 1},
+                    where: '$pk = ?',
+                    whereArgs: [orig[pk]],
+                  );
+                }
+              } finally {
+                await _setAplicandoRemoto(db, false);
+              }
             }
           }
         }
@@ -1018,13 +1192,43 @@ class SupabaseSyncService {
     }
   }
 
-  Future<List<Map<String, dynamic>>?> _httpGetList(String pathAndQuery) async {
+  /// Descarga todas las filas de [tabla] paginando en bloques de 1000
+  /// para superar el límite por defecto de PostgREST sin truncar datos.
+  Future<List<Map<String, dynamic>>?> _httpGetAllRows(String tabla) async {
+    const pageSize = 1000;
+    final pk = _pkTabla[tabla]!;
+    final orderClause = pk.split(',').map((c) => '${c.trim()}.asc').join(',');
+    final acumulado = <Map<String, dynamic>>[];
+    int offset = 0;
+
+    while (true) {
+      final pagina = await _httpGetList(
+        '/rest/v1/$tabla?select=*&order=$orderClause&limit=$pageSize&offset=$offset',
+      );
+      if (pagina == null) {
+        return null;
+      }
+      acumulado.addAll(pagina);
+      if (pagina.length < pageSize) {
+        break;
+      }
+      offset += pageSize;
+    }
+    return acumulado;
+  }
+
+  Future<List<Map<String, dynamic>>?> _httpGetList(
+    String pathAndQuery, {
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
     try {
       final uri = Uri.parse('$supabaseUrl$pathAndQuery');
-      final req = await _http.getUrl(uri).timeout(const Duration(seconds: 8));
+      final connectTimeout =
+          timeout < const Duration(seconds: 12) ? timeout : const Duration(seconds: 12);
+      final req = await _http.getUrl(uri).timeout(connectTimeout);
       _agregarHeaders(req);
-      final resp = await req.close().timeout(const Duration(seconds: 8));
-      final body = await resp.transform(utf8.decoder).join();
+      final resp = await req.close().timeout(timeout);
+      final body = await resp.transform(utf8.decoder).join().timeout(timeout);
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
         final decoded = jsonDecode(body);
         if (decoded is List) {
@@ -1044,7 +1248,7 @@ class SupabaseSyncService {
   ) async {
     try {
       final uri = Uri.parse('$supabaseUrl$pathAndQuery');
-      final req = await _http.postUrl(uri).timeout(const Duration(seconds: 8));
+      final req = await _http.postUrl(uri).timeout(const Duration(seconds: 12));
       _agregarHeaders(
         req,
         prefer: 'resolution=merge-duplicates,return=minimal',
@@ -1052,7 +1256,7 @@ class SupabaseSyncService {
       final bytes = utf8.encode(jsonEncode(rows));
       req.contentLength = bytes.length;
       req.add(bytes);
-      final resp = await req.close().timeout(const Duration(seconds: 10));
+      final resp = await req.close().timeout(const Duration(seconds: 20));
       await resp.drain<void>();
       return resp.statusCode >= 200 && resp.statusCode < 300;
     } catch (_) {
@@ -1064,9 +1268,9 @@ class SupabaseSyncService {
     try {
       final uri = Uri.parse('$supabaseUrl$pathAndQuery');
       final req =
-          await _http.deleteUrl(uri).timeout(const Duration(seconds: 8));
+          await _http.deleteUrl(uri).timeout(const Duration(seconds: 12));
       _agregarHeaders(req, prefer: 'return=minimal');
-      final resp = await req.close().timeout(const Duration(seconds: 8));
+      final resp = await req.close().timeout(const Duration(seconds: 15));
       await resp.drain<void>();
       return resp.statusCode >= 200 && resp.statusCode < 300;
     } catch (_) {

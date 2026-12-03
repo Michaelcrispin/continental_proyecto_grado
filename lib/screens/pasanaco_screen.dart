@@ -6,6 +6,7 @@ import '../core/permisos.dart';
 import '../services/economia_repo.dart';
 import '../services/sesion_service.dart';
 import '../services/supabase_sync_service.dart';
+import '../widgets/app_snackbar.dart';
 import '../widgets/avatar_conductor.dart';
 import 'cuotas/widgets/dialogo_cobro.dart';
 import 'cuotas/widgets/dialogo_recibo_modal.dart';
@@ -231,21 +232,11 @@ class _PasanacoScreenState extends State<PasanacoScreen> {
         _huboCambios = true;
         await _cargarPasanacos();
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Pasanaku eliminado correctamente.'),
-              backgroundColor: _kVerdeOscuro,
-            ),
-          );
+          AppSnackBar.exito(context, 'Pasanaku eliminado correctamente.');
         }
       } catch (e) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Error al eliminar: $e'),
-              backgroundColor: Colors.red,
-            ),
-          );
+          AppSnackBar.error(context, 'Error al eliminar: $e');
         }
       }
     }
@@ -873,31 +864,20 @@ class _CrearPasanacoScreenState extends State<CrearPasanacoScreen> {
     final monto = double.tryParse(_montoCtrl.text.trim()) ?? 0.0;
 
     if (nombre.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Ingresa un nombre para el Pasanaku.'),
-          backgroundColor: Colors.red,
-        ),
-      );
+      AppSnackBar.error(context, 'Ingresa un nombre para el Pasanaku.');
       return;
     }
     if (monto < 1) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('El aporte por participante debe ser mayor a Bs. 0.'),
-          backgroundColor: Colors.red,
-        ),
+      AppSnackBar.error(
+        context,
+        'El aporte por participante debe ser mayor a Bs. 0.',
       );
       return;
     }
     if (_seleccionados.length < 2) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Selecciona al menos 2 conductores que deseen participar en el Pasanaku.',
-          ),
-          backgroundColor: Colors.red,
-        ),
+      AppSnackBar.error(
+        context,
+        'Selecciona al menos 2 conductores que deseen participar en el Pasanaku.',
       );
       return;
     }
@@ -920,12 +900,7 @@ class _CrearPasanacoScreenState extends State<CrearPasanacoScreen> {
     } catch (e) {
       if (mounted) {
         setState(() => _guardando = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error al crear Pasanaku: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
+        AppSnackBar.error(context, 'Error al crear Pasanaku: $e');
       }
     }
   }
@@ -1930,13 +1905,9 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
       await _cargarTodo();
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              '¡Listo! Todos los turnos se sortearon aleatoriamente.',
-            ),
-            backgroundColor: _kVerdeOscuro,
-          ),
+        AppSnackBar.exito(
+          context,
+          '¡Listo! Todos los turnos se sortearon aleatoriamente.',
         );
       }
     } finally {
@@ -1961,106 +1932,141 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
 
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Asignar turno a ${participante['conductor_nombre']}',
-              style: const TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w800,
-                color: _kSlateDark,
-              ),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Selecciona el número de turno que sacó el conductor:',
-              style: TextStyle(fontSize: 12.5, color: _kSlateMuted),
-            ),
-            const SizedBox(height: 14),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: List.generate(total, (i) {
-                final numTurno = i + 1;
-                final ocupadoPor = mapaOcupados[numTurno];
-                final esActual =
-                    ((participante['numero_turno'] as num?)?.toInt() ?? 0) ==
-                    numTurno;
-                return InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () async {
-                    Navigator.pop(ctx);
-                    // Si otro tenía ese turno, intercambiarlo o liberarlo
-                    if (ocupadoPor != null && !esActual) {
-                      final otro = _participantes.firstWhere(
-                        (x) =>
-                            ((x['numero_turno'] as num?)?.toInt() ?? 0) ==
-                            numTurno,
-                      );
-                      final turnoAnterior =
-                          (participante['numero_turno'] as num?)?.toInt() ?? 0;
-                      await EconomiaRepo.instance
-                          .asignarTurnoParticipantePasanaco(
-                            idParticipante: otro['id_participante'].toString(),
-                            numeroTurno: turnoAnterior,
-                          );
-                    }
-                    await EconomiaRepo.instance
-                        .asignarTurnoParticipantePasanaco(
-                          idParticipante: participante['id_participante']
-                              .toString(),
-                          numeroTurno: numTurno,
-                        );
-                    _cargarTodo();
-                  },
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(ctx).size.height * 0.72,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
                   child: Container(
-                    width: 68,
-                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    width: 42,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 12),
                     decoration: BoxDecoration(
-                      color: esActual
-                          ? _kVerdeOscuro
-                          : (ocupadoPor != null
-                                ? const Color(0xFFF1F5F9)
-                                : _kMintBg),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: esActual
-                            ? _kVerdeOscuro
-                            : const Color(0xFFCBD5E1),
-                      ),
-                    ),
-                    child: Column(
-                      children: [
-                        Text(
-                          '#$numTurno',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w900,
-                            fontSize: 15,
-                            color: esActual ? Colors.white : _kVerdeOscuro,
-                          ),
-                        ),
-                        Text(
-                          ocupadoPor != null ? 'Ocupado' : 'Libre',
-                          style: TextStyle(
-                            fontSize: 9.5,
-                            color: esActual ? Colors.white70 : _kSlateMuted,
-                          ),
-                        ),
-                      ],
+                      color: const Color(0xFFCBD5E1),
+                      borderRadius: BorderRadius.circular(10),
                     ),
                   ),
-                );
-              }),
+                ),
+                Text(
+                  'Asignar turno a ${participante['conductor_nombre']}',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: _kSlateDark,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Selecciona el número de turno que sacó el conductor:',
+                  style: TextStyle(fontSize: 12.5, color: _kSlateMuted),
+                ),
+                const SizedBox(height: 14),
+                Flexible(
+                  child: SingleChildScrollView(
+                    physics: const ClampingScrollPhysics(),
+                    child: Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: List.generate(total, (i) {
+                        final numTurno = i + 1;
+                        final ocupadoPor = mapaOcupados[numTurno];
+                        final esActual =
+                            ((participante['numero_turno'] as num?)?.toInt() ??
+                                    0) ==
+                                numTurno;
+                        return InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () async {
+                            Navigator.pop(ctx);
+                            // Si otro tenía ese turno, intercambiarlo o liberarlo
+                            if (ocupadoPor != null && !esActual) {
+                              final otro = _participantes.firstWhere(
+                                (x) =>
+                                    ((x['numero_turno'] as num?)?.toInt() ??
+                                        0) ==
+                                    numTurno,
+                              );
+                              final turnoAnterior =
+                                  (participante['numero_turno'] as num?)
+                                      ?.toInt() ??
+                                  0;
+                              await EconomiaRepo.instance
+                                  .asignarTurnoParticipantePasanaco(
+                                    idParticipante:
+                                        otro['id_participante'].toString(),
+                                    numeroTurno: turnoAnterior,
+                                  );
+                            }
+                            await EconomiaRepo.instance
+                                .asignarTurnoParticipantePasanaco(
+                                  idParticipante:
+                                      participante['id_participante']
+                                          .toString(),
+                                  numeroTurno: numTurno,
+                                );
+                            _cargarTodo();
+                          },
+                          child: Container(
+                            width: 68,
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                            decoration: BoxDecoration(
+                              color: esActual
+                                  ? _kVerdeOscuro
+                                  : (ocupadoPor != null
+                                        ? const Color(0xFFF1F5F9)
+                                        : _kMintBg),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: esActual
+                                    ? _kVerdeOscuro
+                                    : const Color(0xFFCBD5E1),
+                              ),
+                            ),
+                            child: Column(
+                              children: [
+                                Text(
+                                  '#$numTurno',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 15,
+                                    color: esActual
+                                        ? Colors.white
+                                        : _kVerdeOscuro,
+                                  ),
+                                ),
+                                Text(
+                                  ocupadoPor != null ? 'Ocupado' : 'Libre',
+                                  style: TextStyle(
+                                    fontSize: 9.5,
+                                    color: esActual
+                                        ? Colors.white70
+                                        : _kSlateMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      }),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
             ),
-            const SizedBox(height: 12),
-          ],
+          ),
         ),
       ),
     );
@@ -2274,13 +2280,9 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
 
   Future<void> _confirmarActaDeSorteo() async {
     if (_participantesSinTurno.isNotEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Aún faltan ${_participantesSinTurno.length} participante(s) por recibir su turno.',
-          ),
-          backgroundColor: Colors.red,
-        ),
+      AppSnackBar.error(
+        context,
+        'Aún faltan ${_participantesSinTurno.length} participante(s) por recibir su turno.',
       );
       return;
     }
@@ -2345,20 +2347,14 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
         await _cargarTodo();
         if (mounted) {
           _tabController.index = 1;
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Sorteo confirmado. ¡Rondas y pagos activados!',
-              ),
-              backgroundColor: _kVerdeOscuro,
-            ),
+          AppSnackBar.exito(
+            context,
+            'Sorteo confirmado. ¡Rondas y pagos activados!',
           );
         }
       } catch (e) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-          );
+          AppSnackBar.error(context, 'Error: $e');
         }
       }
     }
@@ -2372,13 +2368,9 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
     if (_esRondaFuturaBloqueada(ronda)) {
       final fHab = _fechaHabilitacionRonda(ronda);
       final fHabStr = fHab != null ? _formatearFechaConDia(fHab) : '';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Esta ronda aún no inicia. Se habilitará el $fHabStr.',
-          ),
-          backgroundColor: const Color(0xFF475569),
-        ),
+      AppSnackBar.info(
+        context,
+        'Esta ronda aún no inicia. Se habilitará el $fHabStr.',
       );
       return;
     }
@@ -2416,13 +2408,9 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
     if (_esRondaFuturaBloqueada(ronda)) {
       final fHab = _fechaHabilitacionRonda(ronda);
       final fHabStr = fHab != null ? _formatearFechaConDia(fHab) : '';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Aún no se puede realizar esta entrega. Disponible desde el $fHabStr.',
-          ),
-          backgroundColor: const Color(0xFF475569),
-        ),
+      AppSnackBar.info(
+        context,
+        'Aún no se puede realizar esta entrega. Disponible desde el $fHabStr.',
       );
       return;
     }
@@ -2441,13 +2429,9 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
     // Bloqueo obligatorio: no se permite entregar hasta que TODOS hayan pagado su aporte completo
     if (esperados <= 0 || pagados < esperados || faltaRecaudar > 0.01) {
       final faltantes = (esperados - pagados).clamp(0, esperados);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'No se puede entregar todavía. Faltan $faltantes participante(s) por pagar (${formatearBs(faltaRecaudar)}).',
-          ),
-          backgroundColor: const Color(0xFFDC2626),
-        ),
+      AppSnackBar.error(
+        context,
+        'No se puede entregar todavía. Faltan $faltantes participante(s) por pagar (${formatearBs(faltaRecaudar)}).',
       );
       return;
     }
@@ -2789,23 +2773,14 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
                                     );
                                 await _cargarTodo();
                                 if (mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        'Entrega de ${formatearBs(total)} registrada para $beneficiario.',
-                                      ),
-                                      backgroundColor: _kVerdeOscuro,
-                                    ),
+                                  AppSnackBar.exito(
+                                    context,
+                                    'Entrega de ${formatearBs(total)} registrada para $beneficiario.',
                                   );
                                 }
                               } catch (e) {
                                 if (mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text('Error: $e'),
-                                      backgroundColor: Colors.red,
-                                    ),
-                                  );
+                                  AppSnackBar.error(context, 'Error: $e');
                                 }
                               }
                             },
@@ -4996,6 +4971,56 @@ class _AportesRondaSheet extends StatefulWidget {
 class _AportesRondaSheetState extends State<_AportesRondaSheet> {
   List<Map<String, dynamic>> _aportes = [];
   bool _cargando = true;
+  String _filtroEstado = 'todos'; // 'todos' | 'pendientes' | 'pagados'
+
+  bool _estaPagado(Map<String, dynamic> a) {
+    final estado = a['estado']?.toString().toLowerCase() ?? 'pendiente';
+    final saldo = (a['saldo'] as num?)?.toDouble() ?? 0.0;
+    return estado == 'pagado' || saldo <= 0.001;
+  }
+
+  List<Map<String, dynamic>> get _aportesFiltrados {
+    final lista = _aportes.where((a) {
+      final pagado = _estaPagado(a);
+      if (_filtroEstado == 'pendientes') return !pagado;
+      if (_filtroEstado == 'pagados') return pagado;
+      return true;
+    }).toList();
+    // Garantizar siempre: los que NO pagaron primero, los que ya pagaron abajo
+    lista.sort((a, b) {
+      final pa = _estaPagado(a) ? 1 : 0;
+      final pb = _estaPagado(b) ? 1 : 0;
+      if (pa != pb) return pa.compareTo(pb);
+      final na = (a['conductor_interno'] as num?)?.toInt() ?? 9999;
+      final nb = (b['conductor_interno'] as num?)?.toInt() ?? 9999;
+      if (na != nb) return na.compareTo(nb);
+      return (a['conductor_nombre']?.toString() ?? '')
+          .compareTo(b['conductor_nombre']?.toString() ?? '');
+    });
+    return lista;
+  }
+
+  Widget _chipFiltroAportes(String valor, String etiqueta) {
+    final activo = _filtroEstado == valor;
+    return GestureDetector(
+      onTap: () => setState(() => _filtroEstado = valor),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: activo ? _kVerdeOscuro : const Color(0xFFF1F5F9),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Text(
+          etiqueta,
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w800,
+            color: activo ? Colors.white : _kSlateDark,
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -5159,20 +5184,61 @@ class _AportesRondaSheetState extends State<_AportesRondaSheet> {
               ],
             ),
           ),
-          const Divider(height: 20),
+          const Divider(height: 16),
+          if (!_cargando && _aportes.isNotEmpty) ...[
+            Builder(
+              builder: (_) {
+                final totalPagados = _aportes.where(_estaPagado).length;
+                final totalPendientes = _aportes.length - totalPagados;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _chipFiltroAportes('todos', 'Todos (${_aportes.length})'),
+                        const SizedBox(width: 8),
+                        _chipFiltroAportes(
+                          'pendientes',
+                          'Sin pagar ($totalPendientes)',
+                        ),
+                        const SizedBox(width: 8),
+                        _chipFiltroAportes('pagados', 'Pagados ($totalPagados)'),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
           Expanded(
             child: _cargando
                 ? const Center(
                     child: CircularProgressIndicator(color: _kVerdeOscuro),
                   )
-                : ListView.builder(
-                    itemCount: _aportes.length,
-                    itemBuilder: (ctx, i) {
-                      final a = _aportes[i];
-                      final estado =
-                          a['estado']?.toString().toLowerCase() ?? 'pendiente';
-                      final saldo = (a['saldo'] as num?)?.toDouble() ?? 0.0;
-                      final isPagado = estado == 'pagado' || saldo <= 0.001;
+                : Builder(
+                    builder: (_) {
+                      final visibles = _aportesFiltrados;
+                      if (visibles.isEmpty) {
+                        return Center(
+                          child: Text(
+                            _filtroEstado == 'pendientes'
+                                ? '¡Todos los conductores ya pagaron esta ronda!'
+                                : 'No hay registros en este filtro.',
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: _kSlateMuted,
+                            ),
+                          ),
+                        );
+                      }
+                      return ListView.builder(
+                        itemCount: visibles.length,
+                        itemBuilder: (ctx, i) {
+                          final a = visibles[i];
+                          final saldo = (a['saldo'] as num?)?.toDouble() ?? 0.0;
+                          final isPagado = _estaPagado(a);
 
                       return Container(
                         margin: const EdgeInsets.only(bottom: 8),
@@ -5302,6 +5368,8 @@ class _AportesRondaSheetState extends State<_AportesRondaSheet> {
                               ),
                           ],
                         ),
+                      );
+                        },
                       );
                     },
                   ),

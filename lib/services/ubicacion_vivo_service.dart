@@ -52,6 +52,15 @@ class UbicacionRemota {
   bool get esReciente =>
       DateTime.now().toUtc().difference(actualizadoEn.toUtc()).inSeconds <= 90;
 
+  /// Verdadero si el reporte GPS corresponde a la fecha de hoy (hora local).
+  bool get esDeHoy {
+    final loc = actualizadoEn.toLocal();
+    final ahora = DateTime.now();
+    return loc.year == ahora.year &&
+        loc.month == ahora.month &&
+        loc.day == ahora.day;
+  }
+
   /// Texto amigable del tiempo transcurrido desde la última señal recibida.
   String get haceCuantoTexto {
     final seg = DateTime.now()
@@ -361,12 +370,13 @@ class UbicacionVivoService {
     double accuracyM,
   ) async {
     if (_procesandoEventoParada) return;
-    if (accuracyM <= 0 || accuracyM > 28.0) return;
 
     final hoy = _hoyIso();
     if (_fechaVueltaActiva != hoy) {
       await _cargarEstadoVueltasHoy(idConductor);
     }
+
+    if (accuracyM <= 0 || accuracyM > 28.0) return;
 
     final enA = RutaContinental.estaEnZonaParadaA(punto);
     final enB = RutaContinental.estaEnZonaParadaB(punto);

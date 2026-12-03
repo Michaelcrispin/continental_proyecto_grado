@@ -45,9 +45,9 @@ class SesionService {
 
   bool get estaAutenticado => _idUsuario != null;
   bool get esSuperadmin => _rol == 'superadmin';
-  // El rol 'inspector' cuenta con los mismos permisos totales que 'superadmin'
+  // El rol 'inspector' controla asistencia, vueltas, sanciones y GPS (sin gestión de cuotas ni Directorio)
   bool get esInspector => _rol == 'inspector';
-  bool get esAccesoTotal => esSuperadmin || esInspector;
+  bool get esAccesoTotal => esSuperadmin;
   bool get esAdmin => _rol == 'admin';
   bool get esSupervisor => _rol == 'supervisor';
   bool get esConductor => _rol == 'conductor';

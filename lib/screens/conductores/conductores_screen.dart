@@ -5,6 +5,7 @@ import '../../services/database_helper.dart';
 import '../../services/sesion_service.dart';
 import '../../services/supabase_sync_service.dart';
 import '../../core/documentos_alerta.dart';
+import '../../widgets/app_snackbar.dart';
 import 'conductor_detalle_screen.dart';
 import 'conductor_form_screen.dart';
 import 'widgets/conductor_card.dart';
@@ -200,18 +201,14 @@ class _ConductoresScreenState extends State<ConductoresScreen> {
         );
         _cargarConductores();
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              backgroundColor: const Color(0xFF475569),
-              content: Text('Conductor "$nombre" desactivado (Inactivo).'),
-            ),
+          AppSnackBar.neutro(
+            context,
+            'Conductor "$nombre" desactivado (Inactivo).',
           );
         }
       } catch (e) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-          );
+          AppSnackBar.error(context, 'Error: $e');
         }
       }
     }
@@ -229,18 +226,14 @@ class _ConductoresScreenState extends State<ConductoresScreen> {
         await DatabaseHelper.instance.reactivarConductor(idUsuario);
         _cargarConductores();
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              backgroundColor: const Color(0xFF10B981),
-              content: Text('Conductor "$nombre" reactivado con éxito.'),
-            ),
+          AppSnackBar.exito(
+            context,
+            'Conductor "$nombre" reactivado con éxito.',
           );
         }
       } catch (e) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-          );
+          AppSnackBar.error(context, 'Error: $e');
         }
       }
     }

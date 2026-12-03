@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../screens/cuotas/widgets/dialogo_informe_whatsapp.dart';
+import 'app_snackbar.dart';
 
 /// Diálogo y generador oficial del Informe Diario de Sanciones y Tardanzas
 /// para la Mesa Directiva del Sindicato Continental vía WhatsApp.
@@ -157,24 +158,11 @@ class _InformeSancionesWhatsappDialogState
         texto: _msgCtrl.text,
       );
       if (mounted) {
-        Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Row(
-              children: [
-                Icon(Icons.check_circle_rounded, color: Colors.white, size: 20),
-                SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '¡Informe enviado a WhatsApp y copiado al portapapeles!',
-                  ),
-                ),
-              ],
-            ),
-            backgroundColor: Color(0xFF16A34A),
-            behavior: SnackBarBehavior.floating,
-          ),
+        AppSnackBar.exito(
+          context,
+          '¡Informe enviado a WhatsApp y copiado al portapapeles!',
         );
+        Navigator.pop(context);
       }
     } finally {
       if (mounted) setState(() => _enviando = false);
@@ -184,12 +172,10 @@ class _InformeSancionesWhatsappDialogState
   Future<void> _copiarTexto() async {
     await Clipboard.setData(ClipboardData(text: _msgCtrl.text));
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Texto del informe copiado al portapapeles.'),
-          duration: Duration(seconds: 2),
-          behavior: SnackBarBehavior.floating,
-        ),
+      AppSnackBar.exito(
+        context,
+        'Texto del informe copiado al portapapeles.',
+        duracion: const Duration(seconds: 2),
       );
     }
   }

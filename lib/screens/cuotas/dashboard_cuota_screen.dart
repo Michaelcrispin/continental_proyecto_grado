@@ -1352,7 +1352,7 @@ class _DashboardCuotaScreenState extends State<DashboardCuotaScreen> {
             titulo: _categoria.contains('multa')
                 ? 'Conductores con multa'
                 : 'Top deudores',
-            subtitulo: 'Mayor saldo pendiente en esta cuota',
+            subtitulo: 'Mayor saldo vencido y de hoy en esta cuota',
           ),
           const SizedBox(height: 10),
           if (deudores.isEmpty)
@@ -1394,7 +1394,7 @@ class _DashboardCuotaScreenState extends State<DashboardCuotaScreen> {
                             ),
                           ),
                           Text(
-                            '$cuotas cuota(s) pendiente(s)',
+                            '$cuotas cuota(s) vencida(s) o de hoy',
                             style: const TextStyle(
                               color: _kTextoSuave,
                               fontSize: 9.5,

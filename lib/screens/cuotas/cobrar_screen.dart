@@ -7,6 +7,7 @@ import '../../services/database_helper.dart';
 import '../../services/economia_repo.dart';
 import '../../services/recibo_pdf_service.dart';
 import '../../services/sesion_service.dart';
+import '../../widgets/app_snackbar.dart';
 import '../../widgets/avatar_conductor.dart';
 
 /// Vista E2: Cobrar (Registro de Pago en 3 toques)
@@ -49,13 +50,11 @@ class _CobrarScreenState extends State<CobrarScreen> {
         SesionService.instance.rol,
         Permisos.moduloControlEconomico,
       )) {
-        Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('No tienes permisos para registrar cobros.'),
-            backgroundColor: Colors.red,
-          ),
+        AppSnackBar.error(
+          context,
+          'No tienes permisos para registrar cobros.',
         );
+        Navigator.pop(context);
         return;
       }
     });
@@ -307,14 +306,7 @@ class _CobrarScreenState extends State<CobrarScreen> {
   }
 
   void _mostrarAlerta(String mensaje) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(mensaje),
-        backgroundColor: const Color(0xFFEF4444),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      ),
-    );
+    AppSnackBar.error(context, mensaje);
   }
 
   @override
