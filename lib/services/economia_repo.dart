@@ -3120,9 +3120,13 @@ class EconomiaRepo {
         whereArgs: [idPasanaco],
         limit: 1,
       );
-      final idTipoCuota = pList.isNotEmpty
-          ? pList.first['id_tipo_cuota']?.toString()
-          : null;
+      final idsTipoCuota = <String>{};
+      if (pList.isNotEmpty) {
+        final idTipo = pList.first['id_tipo_cuota']?.toString();
+        if (idTipo != null && idTipo.isNotEmpty) {
+          idsTipoCuota.add(idTipo);
+        }
+      }
 
       final rondas = await txn.query(
         'ronda_pasanaco',
@@ -3135,11 +3139,15 @@ class EconomiaRepo {
         if (idRonda != null) {
           final cuotasRonda = await txn.query(
             'cuota',
-            columns: ['id_cuota'],
+            columns: ['id_cuota', 'id_tipo_cuota'],
             where: 'id_ronda = ?',
             whereArgs: [idRonda],
           );
           for (final q in cuotasRonda) {
+            final idTipo = q['id_tipo_cuota']?.toString();
+            if (idTipo != null && idTipo.isNotEmpty) {
+              idsTipoCuota.add(idTipo);
+            }
             await txn.delete(
               'pago',
               where: 'id_cuota = ?',
@@ -3154,7 +3162,7 @@ class EconomiaRepo {
         }
       }
 
-      if (idTipoCuota != null && idTipoCuota.isNotEmpty) {
+      for (final idTipoCuota in idsTipoCuota) {
         final cuotasTipo = await txn.query(
           'cuota',
           columns: ['id_cuota'],
@@ -3170,11 +3178,6 @@ class EconomiaRepo {
         }
         await txn.delete(
           'cuota',
-          where: 'id_tipo_cuota = ?',
-          whereArgs: [idTipoCuota],
-        );
-        await txn.delete(
-          'tipo_cuota',
           where: 'id_tipo_cuota = ?',
           whereArgs: [idTipoCuota],
         );
@@ -3195,7 +3198,16 @@ class EconomiaRepo {
         where: 'id_pasanaco = ?',
         whereArgs: [idPasanaco],
       );
+
+      for (final idTipoCuota in idsTipoCuota) {
+        await txn.delete(
+          'tipo_cuota',
+          where: 'id_tipo_cuota = ?',
+          whereArgs: [idTipoCuota],
+        );
+      }
     });
+    SupabaseSyncService.instance.notificarCambioLocal();
   }
 
   // ---------------------------------------------------------------------------

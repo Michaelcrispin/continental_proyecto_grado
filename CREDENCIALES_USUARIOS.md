@@ -10,7 +10,7 @@
 
 | # | Nombre | Rol | Usuario (Correo) | Contraseña | Estado |
 | --- | --- | --- | --- | --- | --- |
-| 1 | Super Administrador | `superadmin` | `superadmin@continental.com` | ` ` | activo |
+| 1 | Super Administrador | `superadmin` | `superadmin@continental.com` | `super123` | activo |
 | 2 | Juan perez | `tesorero` | `michaelcrispinmamani130@gmail.com` | *(contraseña personalizada)* | activo |
 | 3 | Secretario de Hacienda | `tesorero` | `hacienda@continental.com` | `Pass1234*` | activo |
 
@@ -86,4 +86,4 @@
 | 66 | Eduardo Choque | `conductor` | `2072393` | `2072393` | activo |
 | 67 | Persi Perez | `conductor` | `3720125` | `3720125` | activo |
 | 68 | Rodrigo Mamani | `conductor` | `7014195` | `7014195` | activo |
-| 69 | Jose Luis Huarachi | `conductor` | `7288119` | `7288119` | activo |
+| 69 | Jose Luis Huarachi Limachi | `conductor` | `9243425` | `9243425` | activo |

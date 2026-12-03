@@ -26,9 +26,9 @@ class SupabaseSyncService {
   SupabaseSyncService._internal();
   static final SupabaseSyncService instance = SupabaseSyncService._internal();
 
-  static const String supabaseUrl = 'https://pzzrjhkfltbbjqbaztrt.supabase.co';
+  static const String supabaseUrl = 'https://lfutcajfghtkdjmbmnrb.supabase.co';
   static const String supabaseAnonKey =
-      'sb_publishable_GsSPmT7q_z6-P0NHdesYnA_uMl_NbVR';
+      'sb_publishable_YyF1s616odc6aJXBbaUoaw_PCOAv8jT';
 
   /// Notificador que incrementa cada vez que llegan cambios nuevos desde otros
   /// dispositivos a través de Supabase, permitiendo refrescar las pantallas activas.

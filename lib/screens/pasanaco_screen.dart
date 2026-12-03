@@ -1584,6 +1584,7 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
   List<Map<String, DateTime>> _fechasProyectadas = [];
   bool _isLoading = true;
   bool _primeraCarga = true;
+  bool _eliminando = false;
 
   // Estado del Sorteo en Vivo
   String _modoSorteo = 'ruleta'; // 'ruleta' | 'fichas' | 'random' | 'manual'
@@ -1631,7 +1632,7 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
   }
 
   void _onCambiosRemotos() {
-    if (mounted && !_girandoRuleta && !_sorteandoTodo) {
+    if (mounted && !_girandoRuleta && !_sorteandoTodo && !_eliminando) {
       _cargarTodo(silencioso: true);
     }
   }
@@ -3123,90 +3124,291 @@ class _PasanacoDetalleScreenState extends State<PasanacoDetalleScreen>
     );
   }
 
+  Future<void> _confirmarEliminarPasanacoActual() async {
+    if (_eliminando) return;
+    final nombre = _pasanaco?['nombre']?.toString() ?? 'este Pasanaku';
+    final confirmar = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Row(
+          children: [
+            Icon(Icons.delete_outline_rounded, color: Colors.red),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Eliminar Pasanaku',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          '¿Estás seguro de eliminar "$nombre" junto con todas sus rondas, turnos y cuotas asociadas? Esta acción no se puede deshacer.',
+          style: const TextStyle(fontSize: 13.5, color: Color(0xFF475569)),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text(
+              'Cancelar',
+              style: TextStyle(color: _kSlateMuted),
+            ),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Eliminar'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmar != true || !mounted) return;
+    setState(() => _eliminando = true);
+    try {
+      await EconomiaRepo.instance.eliminarPasanaco(widget.idPasanaco);
+      if (!mounted) return;
+      AppSnackBar.exito(context, 'Pasanaku eliminado correctamente.');
+      Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _eliminando = false);
+        AppSnackBar.error(context, 'Error al eliminar: $e');
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final nombre = _pasanaco?['nombre']?.toString() ?? 'Detalle del Pasanaku';
-
     final esSoloSorteo = !_sorteoConfirmado;
+    final topPadding = MediaQuery.of(context).padding.top;
 
     return Scaffold(
       backgroundColor: _kFondo,
-      appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              esSoloSorteo ? 'Sorteo de Turnos' : nombre,
-              style: const TextStyle(
-                fontWeight: FontWeight.w800,
-                fontSize: 17,
-                color: Colors.white,
-              ),
+      body: Column(
+        children: [
+          // Encabezado verde curvo corporativo (mismo estilo que CuotaDetalleScreen)
+          Container(
+            width: double.infinity,
+            decoration: const BoxDecoration(
+              color: _kVerdeOscuro,
+              borderRadius: BorderRadius.vertical(bottom: Radius.circular(32)),
             ),
-            if (esSoloSorteo)
-              Text(
-                '$nombre · ${_participantesConTurno.length}/${_participantes.length} sorteados',
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white70,
-                ),
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                topPadding + 8,
+                16,
+                esSoloSorteo ? 20 : 14,
               ),
-          ],
-        ),
-        backgroundColor: _kVerdeOscuro,
-        foregroundColor: Colors.white,
-        iconTheme: const IconThemeData(color: Colors.white),
-        actionsIconTheme: const IconThemeData(color: Colors.white),
-        elevation: 0,
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh_rounded),
-            tooltip: 'Actualizar',
-            onPressed: _cargarTodo,
-          ),
-        ],
-        bottom: esSoloSorteo
-            ? null
-            : TabBar(
-                controller: _tabController,
-                indicatorColor: Colors.white,
-                indicatorWeight: 3.5,
-                labelColor: Colors.white,
-                unselectedLabelColor: Colors.white70,
-                labelStyle: const TextStyle(
-                  fontWeight: FontWeight.w800,
-                  fontSize: 13,
-                ),
-                // Pestañas limpias sin conteos entre paréntesis
-                tabs: const [
-                  Tab(
-                    icon: Icon(
-                      Icons.format_list_numbered_rounded,
-                      size: 18,
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      IconButton(
+                        icon: const Icon(
+                          Icons.arrow_back_ios_new_rounded,
+                          color: Colors.white,
+                          size: 22,
+                        ),
+                        tooltip: 'Volver',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        onPressed: () => Navigator.pop(context),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              esSoloSorteo ? 'Sorteo de Turnos' : nombre,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 20,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -0.3,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              esSoloSorteo
+                                  ? '$nombre · ${_participantesConTurno.length}/${_participantes.length} sorteados'
+                                  : '${_participantes.length} participantes · ${_rondas.length} rondas',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white.withValues(alpha: 0.88),
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Material(
+                        color: Colors.white.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(12),
+                        child: InkWell(
+                          onTap: _cargarTodo,
+                          borderRadius: BorderRadius.circular(12),
+                          child: const Tooltip(
+                            message: 'Actualizar',
+                            child: SizedBox(
+                              width: 40,
+                              height: 40,
+                              child: Icon(
+                                Icons.refresh_rounded,
+                                color: Colors.white,
+                                size: 21,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (widget.puedeEditar) ...[
+                        const SizedBox(width: 8),
+                        Material(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(12),
+                          child: InkWell(
+                            onTap: _eliminando
+                                ? null
+                                : _confirmarEliminarPasanacoActual,
+                            borderRadius: BorderRadius.circular(12),
+                            child: Tooltip(
+                              message: 'Eliminar Pasanaku',
+                              child: SizedBox(
+                                width: 40,
+                                height: 40,
+                                child: _eliminando
+                                    ? const Padding(
+                                        padding: EdgeInsets.all(10),
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Color(0xFFDC2626),
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.delete_outline_rounded,
+                                        color: Color(0xFFDC2626),
+                                        size: 21,
+                                      ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (!esSoloSorteo) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: TabBar(
+                        controller: _tabController,
+                        dividerColor: Colors.transparent,
+                        indicatorSize: TabBarIndicatorSize.tab,
+                        indicator: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(14),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.10),
+                              blurRadius: 6,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
+                        ),
+                        labelColor: _kVerdeOscuro,
+                        unselectedLabelColor: Colors.white.withValues(
+                          alpha: 0.90,
+                        ),
+                        labelStyle: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 12.5,
+                        ),
+                        unselectedLabelStyle: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 12.5,
+                        ),
+                        tabs: const [
+                          Tab(
+                            height: 40,
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  Icons.format_list_numbered_rounded,
+                                  size: 17,
+                                ),
+                                SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    'Orden de Turnos',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Tab(
+                            height: 40,
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(Icons.calendar_month_rounded, size: 17),
+                                SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    'Rondas y Pagos',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    text: 'Orden de Turnos',
-                  ),
-                  Tab(
-                    icon: Icon(Icons.calendar_month_rounded, size: 18),
-                    text: 'Rondas y Pagos',
-                  ),
+                  ],
                 ],
               ),
+            ),
+          ),
+          Expanded(
+            child: _isLoading
+                ? const Center(
+                    child: CircularProgressIndicator(color: _kVerdeOscuro),
+                  )
+                : esSoloSorteo
+                ? _buildTabSorteoYTurnos()
+                : TabBarView(
+                    controller: _tabController,
+                    children: [
+                      _buildTabSorteoYTurnos(),
+                      _buildTabRondasYPagos(),
+                    ],
+                  ),
+          ),
+        ],
       ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator(color: _kVerdeOscuro))
-          : esSoloSorteo
-              ? _buildTabSorteoYTurnos()
-              // (Se quitó la franja blanca superior "Pozo por Turno / Aporte / Margen Entrega" por solicitud del usuario)
-              : TabBarView(
-                  controller: _tabController,
-                  children: [
-                    _buildTabSorteoYTurnos(),
-                    _buildTabRondasYPagos(),
-                  ],
-                ),
     );
   }
 
@@ -5157,28 +5359,41 @@ class _AportesRondaSheetState extends State<_AportesRondaSheet> {
           ),
           const SizedBox(height: 8),
           Container(
+            width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
               color: _kMintBg,
               borderRadius: BorderRadius.circular(10),
             ),
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  'Pagan hasta: ${widget.fechaLimitePago}',
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: _kSlateDark,
+                Expanded(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'Pagan hasta: ${widget.fechaLimitePago}',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: _kSlateDark,
+                      ),
+                    ),
                   ),
                 ),
-                Text(
-                  'Entrega pozo: ${widget.fechaEntregaPozo}',
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w900,
-                    color: _kVerdeOscuro,
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      'Entrega pozo: ${widget.fechaEntregaPozo}',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w900,
+                        color: _kVerdeOscuro,
+                      ),
+                    ),
                   ),
                 ),
               ],

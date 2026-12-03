@@ -814,13 +814,15 @@ class _CrearCanastonScreenState extends State<CrearCanastonScreen> {
                               size: 24,
                             ),
                             const SizedBox(width: 10),
-                            const Text(
-                              'Resumen de Recaudación Proyectada',
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w800,
-                                color: _kVerdeOscuro,
-                                letterSpacing: -0.2,
+                            const Expanded(
+                              child: Text(
+                                'Resumen de Recaudación Proyectada',
+                                style: TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: _kVerdeOscuro,
+                                  letterSpacing: -0.2,
+                                ),
                               ),
                             ),
                           ],
@@ -829,20 +831,28 @@ class _CrearCanastonScreenState extends State<CrearCanastonScreen> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            _buildResumenDato(
-                              titulo: 'Cuotas',
-                              valor: formatearNumero(cronograma.length),
-                            ),
-                            _buildResumenDato(
-                              titulo: 'Por Conductor',
-                              valor: formatearBs(totalPorConductor),
-                            ),
-                            _buildResumenDato(
-                              titulo: 'Fondo Estimado',
-                              valor: formatearBs(
-                                totalPorConductor * seleccionadosCount,
+                            Flexible(
+                              child: _buildResumenDato(
+                                titulo: 'Cuotas',
+                                valor: formatearNumero(cronograma.length),
                               ),
-                              destacado: true,
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: _buildResumenDato(
+                                titulo: 'Por Conductor',
+                                valor: formatearBs(totalPorConductor),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: _buildResumenDato(
+                                titulo: 'Fondo Estimado',
+                                valor: formatearBs(
+                                  totalPorConductor * seleccionadosCount,
+                                ),
+                                destacado: true,
+                              ),
                             ),
                           ],
                         ),

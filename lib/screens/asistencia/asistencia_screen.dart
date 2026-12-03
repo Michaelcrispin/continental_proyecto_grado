@@ -378,8 +378,26 @@ class _AsistenciaScreenState extends State<AsistenciaScreen> {
     }
 
     if (!esConductor) {
-      // Ordenar: primero los que ya marcaron hoy, luego los pendientes por nombre
+      int prioridadPresentacion(Map<String, dynamic> item) {
+        final ci = item['ci']?.toString().trim() ?? '';
+        final nombre = item['conductor']?.toString().toLowerCase() ?? '';
+        if (ci == '6028108' || nombre.contains('javier juan crispin')) {
+          return 0; // #1: Javier Juan Crispin Alavi
+        }
+        if (ci == '9243425' ||
+            ci == '7288119' ||
+            nombre.contains('jose luis huarachi')) {
+          return 1; // #2: Jose Luis Huarachi Limachi
+        }
+        return 2;
+      }
+
+      // Ordenar: primero Javier Juan Crispin Alavi (#1) y Jose Luis Huarachi Limachi (#2),
+      // luego los que ya marcaron hoy, y finalmente los pendientes por nombre.
       listaFinal.sort((a, b) {
+        final pa = prioridadPresentacion(a);
+        final pb = prioridadPresentacion(b);
+        if (pa != pb) return pa.compareTo(pb);
         final aMarco = a['marco_hoy'] as bool;
         final bMarco = b['marco_hoy'] as bool;
         if (aMarco && !bMarco) return -1;
