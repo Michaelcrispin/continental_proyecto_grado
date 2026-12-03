@@ -370,6 +370,44 @@ class _ReunionesScreenState extends State<ReunionesScreen> {
     }
   }
 
+  Future<void> _abrirCobroMultas(Map<String, dynamic> r) async {
+    final idReunion = r['id_reunion']?.toString() ?? '';
+    final tema = r['tema']?.toString() ?? 'Reunión';
+    final fecha = r['fecha']?.toString() ?? '';
+    final multa = (r['monto_multa'] as num?)?.toDouble() ?? 50.0;
+    String? idTipoCuota = r['id_tipo_cuota']?.toString();
+    Map<String, dynamic>? cuotaDetalle;
+
+    if (idTipoCuota != null && idTipoCuota.isNotEmpty) {
+      cuotaDetalle = {
+        'id_tipo_cuota': idTipoCuota,
+        'nombre': 'Multa: $tema',
+        'descripcion': 'Multas por falta a la reunión "$tema" ($fecha)',
+        'monto_sugerido': multa,
+        'categoria': 'multa',
+      };
+    } else if (idReunion.isNotEmpty) {
+      try {
+        final idUsuario = SesionService.instance.idUsuario ?? 'superadmin';
+        cuotaDetalle = await EconomiaRepo.instance
+            .asegurarMultasDeReunionCerrada(idReunion, idUsuario);
+      } catch (e) {
+        if (mounted) AppSnackBar.error(context, 'Error al generar multas: $e');
+        return;
+      }
+    }
+
+    if (cuotaDetalle == null || !mounted) return;
+
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CuotaDetalleScreen(cuota: cuotaDetalle!),
+      ),
+    );
+    if (mounted) _cargarReuniones();
+  }
+
   Future<void> _confirmarEliminarReunion(Map<String, dynamic> r) async {
     final confirmar = await showDialog<bool>(
       context: context,
@@ -645,7 +683,6 @@ class _ReunionesScreenState extends State<ReunionesScreen> {
     final esFutura = !esCerrada && _esReunionAunFutura(fecha);
     final tiempoRestante = _textoTiempoRestanteReunion(fecha);
     final fechaHoraLabel = _formatearFechaReunion(fecha);
-    final idTipoCuota = r['id_tipo_cuota']?.toString();
 
     final presentes = (r['presentes'] as num?)?.toInt() ?? 0;
     final faltas = (r['faltas'] as num?)?.toInt() ?? 0;
@@ -802,23 +839,7 @@ class _ReunionesScreenState extends State<ReunionesScreen> {
                             onSelected: (val) {
                               if (val == 'asistencia') _abrirPasarLista(r);
                               if (val == 'cerrar') _cerrarReunionConfirmar(r);
-                              if (val == 'cobrar' && idTipoCuota != null) {
-                                Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder: (_) => CuotaDetalleScreen(
-                                      cuota: {
-                                        'id_tipo_cuota': idTipoCuota,
-                                        'nombre': 'Multa: $tema',
-                                        'descripcion':
-                                            'Multas por falta a la reunión "$tema" ($fecha)',
-                                        'monto_sugerido': multa,
-                                        'categoria': 'multa',
-                                      },
-                                    ),
-                                  ),
-                                );
-                              }
+                              if (val == 'cobrar') _abrirCobroMultas(r);
                               if (val == 'eliminar') _confirmarEliminarReunion(r);
                             },
                             itemBuilder: (_) => [
@@ -858,7 +879,7 @@ class _ReunionesScreenState extends State<ReunionesScreen> {
                                     ],
                                   ),
                                 ),
-                              if (esCerrada && idTipoCuota != null && faltas > 0)
+                              if (esCerrada && faltas > 0)
                                 const PopupMenuItem(
                                   value: 'cobrar',
                                   child: Row(
@@ -944,33 +965,12 @@ class _ReunionesScreenState extends State<ReunionesScreen> {
                 ),
 
                 // 4. Botón directo para cobrar multas cuando la reunión ya cerró con faltas
-                if (esCerrada &&
-                    idTipoCuota != null &&
-                    idTipoCuota.isNotEmpty &&
-                    faltas > 0 &&
-                    puedeGestionar) ...[
+                if (esCerrada && faltas > 0 && puedeGestionar) ...[
                   const SizedBox(height: 12),
                   SizedBox(
                     width: double.infinity,
                     child: ElevatedButton.icon(
-                      onPressed: () async {
-                        await Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => CuotaDetalleScreen(
-                              cuota: {
-                                'id_tipo_cuota': idTipoCuota,
-                                'nombre': 'Multa: $tema',
-                                'descripcion':
-                                    'Multas por falta a la reunión "$tema" ($fecha)',
-                                'monto_sugerido': multa,
-                                'categoria': 'multa',
-                              },
-                            ),
-                          ),
-                        );
-                        if (mounted) _cargarReuniones();
-                      },
+                      onPressed: () => _abrirCobroMultas(r),
                       icon: const Icon(
                         Icons.payments_rounded,
                         size: 18,
@@ -1566,8 +1566,6 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
             )
           : (esCerrada &&
                   faltas > 0 &&
-                  (widget.reunion['id_tipo_cuota']?.toString().isNotEmpty ??
-                      false) &&
                   Permisos.puedeEditar(
                     SesionService.instance.rol,
                     Permisos.moduloControlEconomico,
@@ -1581,21 +1579,35 @@ class _PasarListaScreenState extends State<PasarListaScreen> {
                     'Cobrar Multas ($faltas)',
                     style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
-                  onPressed: () {
+                  onPressed: () async {
+                    final idReunion =
+                        widget.reunion['id_reunion']?.toString() ?? '';
+                    final idTipo =
+                        widget.reunion['id_tipo_cuota']?.toString();
+                    Map<String, dynamic>? cuota;
+                    if (idTipo != null && idTipo.isNotEmpty) {
+                      cuota = {
+                        'id_tipo_cuota': idTipo,
+                        'nombre': 'Multa: $tema',
+                        'descripcion':
+                            'Multas por falta a la reunión "$tema" ($fecha)',
+                        'monto_sugerido': multa,
+                        'categoria': 'multa',
+                      };
+                    } else if (idReunion.isNotEmpty) {
+                      final idUsuario =
+                          SesionService.instance.idUsuario ?? 'superadmin';
+                      cuota = await EconomiaRepo.instance
+                          .asegurarMultasDeReunionCerrada(
+                        idReunion,
+                        idUsuario,
+                      );
+                    }
+                    if (cuota == null || !context.mounted) return;
                     Navigator.push(
                       context,
                       MaterialPageRoute(
-                        builder: (_) => CuotaDetalleScreen(
-                          cuota: {
-                            'id_tipo_cuota':
-                                widget.reunion['id_tipo_cuota'].toString(),
-                            'nombre': 'Multa: $tema',
-                            'descripcion':
-                                'Multas por falta a la reunión "$tema" ($fecha)',
-                            'monto_sugerido': multa,
-                            'categoria': 'multa',
-                          },
-                        ),
+                        builder: (_) => CuotaDetalleScreen(cuota: cuota!),
                       ),
                     );
                   },

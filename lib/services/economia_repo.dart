@@ -86,6 +86,7 @@ class EconomiaRepo {
         CASE
           WHEN pendientes_cobro_hoy > 0 THEN 0
           WHEN pendientes_atrasados > 0 THEN 1
+          WHEN LOWER(COALESCE(t.categoria, '')) = 'multa' AND cant_deben > 0 THEN 1
           ELSE 2
         END
       ) ASC, t.created_at DESC, t.nombre ASC
@@ -2085,6 +2086,54 @@ class EconomiaRepo {
     );
   }
 
+  /// Genera un nombre único para `tipo_cuota` evitando colisiones con la restricción UNIQUE.
+  Future<String> _generarNombreUnicoTipoCuota(
+    DatabaseExecutor txn,
+    String nombreBase,
+    String fecha,
+  ) async {
+    final limpio = nombreBase.trim();
+    final existeBase = await txn.query(
+      'tipo_cuota',
+      columns: ['id_tipo_cuota'],
+      where: 'LOWER(nombre) = ?',
+      whereArgs: [limpio.toLowerCase()],
+      limit: 1,
+    );
+    if (existeBase.isEmpty) return limpio;
+
+    final fechaCorta = fecha.trim().length >= 10
+        ? fecha.trim().substring(0, 10)
+        : fecha.trim();
+    if (fechaCorta.isNotEmpty) {
+      final conFecha = '$limpio ($fechaCorta)';
+      final existeFecha = await txn.query(
+        'tipo_cuota',
+        columns: ['id_tipo_cuota'],
+        where: 'LOWER(nombre) = ?',
+        whereArgs: [conFecha.toLowerCase()],
+        limit: 1,
+      );
+      if (existeFecha.isEmpty) return conFecha;
+    }
+
+    int seq = 2;
+    while (true) {
+      final candidato = fechaCorta.isNotEmpty
+          ? '$limpio ($fechaCorta) #$seq'
+          : '$limpio #$seq';
+      final existe = await txn.query(
+        'tipo_cuota',
+        columns: ['id_tipo_cuota'],
+        where: 'LOWER(nombre) = ?',
+        whereArgs: [candidato.toLowerCase()],
+        limit: 1,
+      );
+      if (existe.isEmpty) return candidato;
+      seq++;
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // 10. REUNIONES (CERRAR Y GENERAR MULTAS POR FALTA)
   // ---------------------------------------------------------------------------
@@ -2126,7 +2175,11 @@ class EconomiaRepo {
       String? idTipoCuota;
       if (faltas.isNotEmpty) {
         idTipoCuota = _uuid.v4();
-        final nombreTipo = 'Multa: $tema';
+        final nombreTipo = await _generarNombreUnicoTipoCuota(
+          txn,
+          'Multa: $tema',
+          fecha,
+        );
         final descTipo =
             'Multas por falta a la asamblea "$tema" ($fecha). Sanción individual: Bs. ${montoMulta.toStringAsFixed(2)}';
 
@@ -2186,6 +2239,116 @@ class EconomiaRepo {
       };
     });
     SupabaseSyncService.instance.notificarCambioLocal();
+    return resultado;
+  }
+
+  /// Si una reunión ya está cerrada con faltas pero no tiene su `tipo_cuota` / `cuota`
+  /// de multas registradas en Cuotas, las genera automáticamente para poder cobrarlas.
+  Future<Map<String, dynamic>?> asegurarMultasDeReunionCerrada(
+    String idReunion,
+    String idUsuario,
+  ) async {
+    final db = await _dh.database;
+    final now = _nowIso();
+    final fechaHoy = now.substring(0, 10);
+
+    bool generoNuevas = false;
+    final resultado = await db.transaction<Map<String, dynamic>?>((txn) async {
+      final reunionRes = await txn.query(
+        'reunion',
+        where: 'id_reunion = ?',
+        whereArgs: [idReunion],
+        limit: 1,
+      );
+      if (reunionRes.isEmpty) return null;
+      final reunion = reunionRes.first;
+      final montoMulta = (reunion['monto_multa'] as num?)?.toDouble() ?? 50.0;
+      final tema = reunion['tema']?.toString() ?? 'Reunión Ordinaria';
+      final fecha = reunion['fecha']?.toString() ?? fechaHoy;
+
+      // Si ya existen cuotas vinculadas a esta reunión, devolver su tipo_cuota
+      final existentes = await txn.rawQuery(
+        '''
+        SELECT t.*
+        FROM tipo_cuota t
+        JOIN cuota q ON q.id_tipo_cuota = t.id_tipo_cuota
+        WHERE q.id_reunion = ?
+        LIMIT 1
+        ''',
+        [idReunion],
+      );
+      if (existentes.isNotEmpty) {
+        final t = Map<String, dynamic>.from(existentes.first);
+        if ((t['activo'] as num?)?.toInt() != 1) {
+          await txn.update(
+            'tipo_cuota',
+            {'activo': 1, 'updated_at': now, 'sincronizado': 0},
+            where: 'id_tipo_cuota = ?',
+            whereArgs: [t['id_tipo_cuota']],
+          );
+          t['activo'] = 1;
+          generoNuevas = true;
+        }
+        return t;
+      }
+
+      // Buscar conductores con falta en esa reunión
+      final faltas = await txn.query(
+        'asistencia_reunion',
+        where: 'id_reunion = ? AND LOWER(estado) = ?',
+        whereArgs: [idReunion, 'falta'],
+      );
+      if (faltas.isEmpty) return null;
+
+      final idTipoCuota = _uuid.v4();
+      final nombreTipo = await _generarNombreUnicoTipoCuota(
+        txn,
+        'Multa: $tema',
+        fecha,
+      );
+      final descTipo =
+          'Multas por falta a la asamblea "$tema" ($fecha). Sanción individual: Bs. ${montoMulta.toStringAsFixed(2)}';
+
+      final tipoRow = <String, dynamic>{
+        'id_tipo_cuota': idTipoCuota,
+        'nombre': nombreTipo,
+        'descripcion': descTipo,
+        'categoria': 'multa',
+        'monto_sugerido': montoMulta,
+        'activo': 1,
+        'es_fijo': 1,
+        'created_at': now,
+        'updated_at': now,
+        'sincronizado': 0,
+      };
+      await txn.insert('tipo_cuota', tipoRow);
+
+      final batch = txn.batch();
+      for (final f in faltas) {
+        batch.insert('cuota', {
+          'id_cuota': _uuid.v4(),
+          'id_conductor': f['id_conductor'],
+          'id_tipo_cuota': idTipoCuota,
+          'monto': montoMulta,
+          'monto_pagado': 0.0,
+          'fecha': fecha,
+          'concepto': 'Multa por falta a reunión: $tema',
+          'registrado_por': idUsuario,
+          'estado': 'pendiente',
+          'id_reunion': idReunion,
+          'created_at': now,
+          'updated_at': now,
+          'sincronizado': 0,
+        });
+      }
+      await batch.commit(noResult: true);
+      generoNuevas = true;
+      return tipoRow;
+    });
+
+    if (generoNuevas) {
+      SupabaseSyncService.instance.notificarCambioLocal();
+    }
     return resultado;
   }
 
