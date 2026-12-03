@@ -101,47 +101,6 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  void _mostrarCrearCuenta() {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Row(
-          children: [
-            Icon(Icons.person_add_alt_1_rounded, color: _kVerdeOscuro),
-            SizedBox(width: 8),
-            Text(
-              'Crear una cuenta',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: _kVerdeOscuro,
-              ),
-            ),
-          ],
-        ),
-        content: const Text(
-          'El registro de nuevos conductores y vehículos es gestionado directamente '
-          'por el comité de control del Sindicato Continental.\n\n'
-          'Presenta tu cédula y licencia en oficinas para habilitar tu usuario.',
-          style: TextStyle(color: Color(0xFF334155), fontSize: 13.5),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text(
-              'Cerrar',
-              style: TextStyle(
-                color: _kVerdeOscuro,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.of(context).size;
@@ -508,32 +467,6 @@ class _LoginScreenState extends State<LoginScreen> {
                               ),
                             ),
                           ],
-                        ),
-                        const SizedBox(height: 18),
-
-                        // Botón Secundario: "Crear una cuenta" (Outlined pill)
-                        SizedBox(
-                          height: 52,
-                          child: OutlinedButton(
-                            onPressed: _mostrarCrearCuenta,
-                            style: OutlinedButton.styleFrom(
-                              side: const BorderSide(
-                                color: _kVerdeOscuro,
-                                width: 1.6,
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(28),
-                              ),
-                            ),
-                            child: const Text(
-                              'Crear una cuenta',
-                              style: TextStyle(
-                                color: _kVerdeOscuro,
-                                fontSize: 15.5,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
                         ),
                       ],
                     ),

@@ -16,7 +16,8 @@ import 'asistencia/asistencia_screen.dart';
 import 'sanciones_screen.dart';
 import 'cuotas/cuotas_screen.dart';
 import 'conductores/grupos_conductores_screen.dart';
-import 'informes_screen.dart';
+// DESACTIVADO: Informes y Estadísticas oculto del menú y la pantalla principal.
+// import 'informes_screen.dart';
 import 'gps/gps_en_vivo_screen.dart';
 import 'gps/ruta_oficial_screen.dart';
 import 'perfil_screen.dart';
@@ -218,41 +219,42 @@ class _HomeScreenState extends State<HomeScreen> {
                           letterSpacing: -0.3,
                         ),
                       ),
-                      InkWell(
-                        onTap: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => const InformesScreen(),
-                            ),
-                          ).then((_) => _cargarDatos());
-                        },
-                        borderRadius: BorderRadius.circular(8),
-                        child: const Padding(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 4,
-                          ),
-                          child: Row(
-                            children: [
-                              Text(
-                                'Ver todo',
-                                style: TextStyle(
-                                  color: _kVerdeOscuro,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              SizedBox(width: 3),
-                              Icon(
-                                Icons.arrow_forward_ios_rounded,
-                                color: _kVerdeOscuro,
-                                size: 11,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
+                      // DESACTIVADO: acceso "Ver todo" hacia Informes y Estadísticas.
+                      // InkWell(
+                      //   onTap: () {
+                      //     Navigator.push(
+                      //       context,
+                      //       MaterialPageRoute(
+                      //         builder: (_) => const InformesScreen(),
+                      //       ),
+                      //     ).then((_) => _cargarDatos());
+                      //   },
+                      //   borderRadius: BorderRadius.circular(8),
+                      //   child: const Padding(
+                      //     padding: EdgeInsets.symmetric(
+                      //       horizontal: 6,
+                      //       vertical: 4,
+                      //     ),
+                      //     child: Row(
+                      //       children: [
+                      //         Text(
+                      //           'Ver todo',
+                      //           style: TextStyle(
+                      //             color: _kVerdeOscuro,
+                      //             fontSize: 13,
+                      //             fontWeight: FontWeight.w700,
+                      //           ),
+                      //         ),
+                      //         SizedBox(width: 3),
+                      //         Icon(
+                      //           Icons.arrow_forward_ios_rounded,
+                      //           color: _kVerdeOscuro,
+                      //           size: 11,
+                      //         ),
+                      //       ],
+                      //     ),
+                      //   ),
+                      // ),
                     ],
                   ),
                   const SizedBox(height: 14),
@@ -1093,16 +1095,17 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     // 8. Informes - Rosa Frambuesa
-    if (Permisos.puedeVer(rol, Permisos.moduloInformes)) {
-      list.add(
-        const _ModuloItem(
-          titulo: 'Informes',
-          icono: Icons.description_rounded,
-          destino: InformesScreen(),
-          color: Color(0xFFEC4899),
-        ),
-      );
-    }
+    // DESACTIVADO: se oculta Informes y Estadísticas del menú de módulos.
+    // if (Permisos.puedeVer(rol, Permisos.moduloInformes)) {
+    //   list.add(
+    //     const _ModuloItem(
+    //       titulo: 'Informes',
+    //       icono: Icons.description_rounded,
+    //       destino: InformesScreen(),
+    //       color: Color(0xFFEC4899),
+    //     ),
+    //   );
+    // }
 
     // 9. Directorio - Índigo
     if (Permisos.puedeVer(rol, Permisos.moduloUsuarios)) {
@@ -1555,10 +1558,9 @@ class _HomeScreenState extends State<HomeScreen> {
               padding: const EdgeInsets.symmetric(vertical: 8),
               children: [
                 // Sección Administración según permisos (arriba de Operaciones).
-                // DESACTIVADO: el Panel Técnico ya no cuenta para mostrar la sección.
+                // DESACTIVADO: ni Panel Técnico ni Informes cuentan para mostrar la sección.
                 if (Permisos.puedeVer(rol, Permisos.moduloUsuarios) ||
-                    Permisos.puedeVer(rol, Permisos.moduloConductores) ||
-                    Permisos.puedeVer(rol, Permisos.moduloInformes)) ...[
+                    Permisos.puedeVer(rol, Permisos.moduloConductores)) ...[
                   _buildDrawerSectionHeader('ADMINISTRACIÓN'),
                   if (Permisos.puedeVer(rol, Permisos.moduloUsuarios))
                     _buildDrawerItem(
@@ -1597,13 +1599,14 @@ class _HomeScreenState extends State<HomeScreen> {
                         const GruposConductoresScreen(),
                       ),
                     ),
-                  if (Permisos.puedeVer(rol, Permisos.moduloInformes))
-                    _buildDrawerItem(
-                      icon: Icons.bar_chart_rounded,
-                      title: 'Informes y Estadísticas',
-                      onTap: () =>
-                          _navegarDesdeDrawer(context, const InformesScreen()),
-                    ),
+                  // DESACTIVADO: acceso a Informes y Estadísticas desde el menú lateral.
+                  // if (Permisos.puedeVer(rol, Permisos.moduloInformes))
+                  //   _buildDrawerItem(
+                  //     icon: Icons.bar_chart_rounded,
+                  //     title: 'Informes y Estadísticas',
+                  //     onTap: () =>
+                  //         _navegarDesdeDrawer(context, const InformesScreen()),
+                  //   ),
                   // DESACTIVADO: acceso al Panel Técnico desde el menú lateral.
                   // if (Permisos.puedeVer(rol, Permisos.moduloPanelTecnico))
                   //   _buildDrawerItem(

@@ -48,8 +48,9 @@ class InformeSancionesWhatsappDialog extends StatefulWidget {
 
   /// Construye un mensaje corto y directo para WhatsApp:
   /// 1. Título del sindicato y fecha.
-  /// 2. Aviso de vueltas de castigo.
-  /// 3. Solo los atrasados (con hora de llegada) y los que no vinieron.
+  /// 2. Atrasados (vueltas de castigo desde las 9:00 de la noche).
+  /// 3. Retenidos para la ruta Puente Bolivia (quienes no vinieron y quienes no completaron
+  ///    sus vueltas de castigo): no podrán trabajar de forma temprana, recién desde las 9:00 AM.
   static String construirTextoInforme({
     required List<Map<String, dynamic>> sanciones,
     List<Map<String, dynamic>> ausentes = const [],
@@ -60,6 +61,13 @@ class InformeSancionesWhatsappDialog extends StatefulWidget {
     final f = fecha ?? DateTime.now();
     final fechaCorta =
         '${f.day.toString().padLeft(2, '0')}/${f.month.toString().padLeft(2, '0')}/${f.year}';
+
+    final sinCompletarVueltas = sanciones.where((s) {
+      final estado = s['estado']?.toString().toLowerCase() ?? '';
+      final asig = (s['vueltas_asignadas'] as num?)?.toInt() ?? 2;
+      final cump = (s['vueltas_cumplidas'] as num?)?.toInt() ?? 0;
+      return !(estado == 'cumplida' || (asig > 0 && cump >= asig));
+    }).toList();
 
     final sb = StringBuffer();
     sb.writeln('*SINDICATO DE TRANSPORTE CONTINENTAL TRUFI*');
@@ -83,17 +91,47 @@ class InformeSancionesWhatsappDialog extends StatefulWidget {
         }
       }
 
-      if (ausentes.isNotEmpty) {
+      if (sinCompletarVueltas.isNotEmpty || ausentes.isNotEmpty) {
         if (sanciones.isNotEmpty) sb.writeln();
-        sb.writeln('*NO VINIERON:*');
-        sb.writeln(
-          'Los siguientes compañeros no podrán trabajar en la ruta Puente Bolivia:',
-        );
-        for (int i = 0; i < ausentes.length; i++) {
-          final a = ausentes[i];
-          final nombre =
-              (a['nombre'] ?? a['conductor_nombre'] ?? 'Conductor').toString();
-          sb.writeln('${i + 1}. *$nombre* — No vino');
+        sb.writeln('*RETENIDOS — RUTA PUENTE BOLIVIA:*');
+        if (sinCompletarVueltas.isNotEmpty && ausentes.isNotEmpty) {
+          sb.writeln(
+            'Los siguientes compañeros que no vinieron y los que no completaron sus vueltas de castigo *no podrán trabajar de forma temprana en la ruta Puente Bolivia*. Quedan retenidos y recién podrán trabajar a partir de las *9:00 de la mañana*:',
+          );
+        } else if (sinCompletarVueltas.isNotEmpty) {
+          sb.writeln(
+            'Los siguientes compañeros que no completaron sus vueltas de castigo *no podrán trabajar de forma temprana en la ruta Puente Bolivia*. Quedan retenidos y recién podrán trabajar a partir de las *9:00 de la mañana*:',
+          );
+        } else {
+          sb.writeln(
+            'Los siguientes compañeros que no vinieron *no podrán trabajar de forma temprana en la ruta Puente Bolivia*. Quedan retenidos y recién podrán trabajar a partir de las *9:00 de la mañana*:',
+          );
+        }
+
+        if (sinCompletarVueltas.isNotEmpty) {
+          sb.writeln();
+          sb.writeln('_No completaron sus vueltas:_');
+          for (int i = 0; i < sinCompletarVueltas.length; i++) {
+            final s = sinCompletarVueltas[i];
+            final nombre = s['conductor_nombre']?.toString() ?? 'Conductor';
+            final asig = (s['vueltas_asignadas'] as num?)?.toInt() ?? 2;
+            final cump = (s['vueltas_cumplidas'] as num?)?.toInt() ?? 0;
+            sb.writeln(
+              '${i + 1}. *$nombre* — Vueltas: $cump/$asig (Retenido)',
+            );
+          }
+        }
+
+        if (ausentes.isNotEmpty) {
+          sb.writeln();
+          sb.writeln('_No vinieron:_');
+          for (int i = 0; i < ausentes.length; i++) {
+            final a = ausentes[i];
+            final nombre =
+                (a['nombre'] ?? a['conductor_nombre'] ?? 'Conductor')
+                    .toString();
+            sb.writeln('${i + 1}. *$nombre* — No vino (Retenido)');
+          }
         }
       }
     }
